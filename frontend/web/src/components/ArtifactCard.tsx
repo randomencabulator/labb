@@ -12,7 +12,7 @@ export function publishedUrl(firstLine: string | undefined): string | null {
 }
 
 /** A page's title from its name: "sales-chart-k3f9qa" is "Sales chart" */
-function titleOf(name: string) {
+export function titleOf(name: string) {
   const words = name.replace(/-[a-z0-9]{6}$/, "").replace(/-/g, " ");
   return words.charAt(0).toUpperCase() + words.slice(1);
 }

@@ -1,11 +1,11 @@
-import { ArtifactCard, publishedUrl } from "./ArtifactCard";
+import { ArtifactCard, publishedUrl, titleOf } from "./ArtifactCard";
 import { BrowserLive } from "./BrowserLive";
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { type MouseEvent, createContext, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { answerApproval, answerQuestion, getHeartbeat, getToolResult } from "../api";
 import { Link, pathOf } from "../router";
 import type { Part, Turn } from "../useChat";
 import { CopyButton } from "./CopyButton";
-import { ArrowDownIcon, RegenerateIcon } from "./Icons";
+import { ArrowDownIcon, ArtifactIcon, RegenerateIcon } from "./Icons";
 import { Markdown } from "./Markdown";
 import { ReadAloudButton } from "./ReadAloudButton";
 import { StatsLine } from "./StatsLine";
@@ -14,6 +14,52 @@ import { useSpeech } from "../speech";
 import { useChatView } from "../chatView";
 
 const number = new Intl.NumberFormat();
+
+type ToolPart = Extract<Part, { kind: "tool" }>;
+
+/** A publish_artifact call that worked: its page's link, else null */
+function publishedPage(part: ToolPart) {
+  return part.name === "publish_artifact" && !part.error ? publishedUrl(part.firstLine) : null;
+}
+
+/**
+ * The last publish of each page in the chat, by its name. Every publish of a page has the same link, and
+ * its card shows the page as it is now, so only the last one shows it; the ones before point down to it.
+ * A publish still going, or one that failed, isn't one: the last good card stays until a new one works.
+ */
+function latestPublishes(turns: Turn[]) {
+  const latest = new Map<string, ToolPart>();
+  for (const turn of turns)
+    for (const part of turn.parts)
+      if (part.kind === "tool" && publishedPage(part)) latest.set(String(part.args.name ?? ""), part);
+  return latest;
+}
+
+const LatestPublishes = createContext<Map<string, ToolPart> | null>(null);
+
+/** A published page: the page itself at its last publish in the chat, else a line that goes down to it */
+function PublishedPage({ part, url }: { part: ToolPart; url: string }) {
+  const latest = useContext(LatestPublishes);
+  const name = String(part.args.name ?? "");
+  if (!latest || latest.get(name) === part)
+    return (
+      <div data-artifact-latest={name}>
+        <ArtifactCard url={url} name={name} />
+      </div>
+    );
+  const show = (event: MouseEvent<HTMLButtonElement>) =>
+    event.currentTarget
+      .closest("#log")
+      ?.querySelector(`[data-artifact-latest="${CSS.escape(name)}"]`)
+      ?.scrollIntoView({ behavior: "smooth", block: "center" });
+  return (
+    <button type="button" className="artifact-stub" onClick={show} title="Go to the page as it is now">
+      <ArtifactIcon />
+      <b>{titleOf(name)}</b>
+      <span className="muted">changed further down ↓</span>
+    </button>
+  );
+}
 
 function formatArgs(args: Record<string, unknown>) {
   return Object.values(args)
@@ -57,7 +103,7 @@ function ToolView({ part, threadId }: { part: Extract<Part, { kind: "tool" }>; t
         )}
       </button>
       {part.name === "update_todos" && !open && Array.isArray(part.args.todos) && <TodoList items={part.args.todos as TodoItem[]} />}
-      {part.name === "publish_artifact" && !part.error && published && <ArtifactCard url={published} name={String(part.args.name ?? "")} />}
+      {part.name === "publish_artifact" && !part.error && published && <PublishedPage part={part} url={published} />}
       {open && (
         <div className="tool-detail">
           <div className="label">Arguments</div>
@@ -183,8 +229,8 @@ function ApprovalView({ part }: { part: Extract<Part, { kind: "approval" }> }) {
 
 /** A tool call in the simple view: only what it made for you to see (a published page); its to-do lists are how it works, so they're left out too */
 function SimpleToolView({ part }: { part: Extract<Part, { kind: "tool" }> }) {
-  const published = part.name === "publish_artifact" && !part.error ? publishedUrl(part.firstLine) : null;
-  if (published) return <ArtifactCard url={published} name={String(part.args.name ?? "")} />;
+  const published = publishedPage(part);
+  if (published) return <PublishedPage part={part} url={published} />;
   return null;
 }
 
@@ -487,6 +533,7 @@ export function MessageList(props: Props) {
   // Scrolled up from the end: offer a button back down
   const [away, setAway] = useState(false);
   const speech = useSpeech();
+  const latest = useMemo(() => latestPublishes(turns), [turns]);
 
   // Follow the reply as it streams, unless you've scrolled up to read
   useLayoutEffect(() => {
@@ -514,6 +561,7 @@ export function MessageList(props: Props) {
           {error && <div className="msg error">{error}</div>}
           {turns.length === 0 && !error && loading && <div className="loading">Loading…</div>}
           {turns.length === 0 && !error && !loading && name !== null && <EmptyChat name={name} agent={agent} onAsk={onAsk} />}
+          <LatestPublishes.Provider value={latest}>
           {turns.map((turn, i) => (
             <TurnView
               key={i}
@@ -530,6 +578,7 @@ export function MessageList(props: Props) {
               index={i}
             />
           ))}
+          </LatestPublishes.Provider>
         </div>
       </main>
       {away && (
