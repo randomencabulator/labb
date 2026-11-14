@@ -35,7 +35,10 @@ PROMPT = (
     "edit_artifact_file; then `publish_artifact(name)`, which builds it and gives the link, or the error to fix "
     "(the build checks the types, so it names the file and line). Publish again after each change. To change a page "
     "made earlier in this chat, `list_artifacts` names them. Put the data in the page itself; it has no server. "
-    "Give the user the link when it's published."
+    "Give the user the link when it's published. "
+    "A message can end by naming one of the user's pages, as `About the page “<title>” (<name>)`, sometimes with the "
+    "part of it they pointed at (its tag, its text and a CSS path) or text they selected on it: that's what to change. "
+    "Change that page, by that name (even one made in another chat), in that place, and publish it again."
 )
 
 

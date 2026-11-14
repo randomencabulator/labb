@@ -324,6 +324,13 @@ export function App({ user, onLogOut }: { user: User; onLogOut: () => void }) {
     showChat(threadId);
   };
 
+  // A message to send in a chat once it's open and loaded (the Artifacts page asking for a change to a page)
+  const [pendingAsk, setPendingAsk] = useState<{ threadId: string | null; message: string } | null>(null);
+  const askInChat = (threadId: string | null, message: string) => {
+    setPendingAsk({ threadId, message });
+    openChat(threadId);
+  };
+
   /** Share a chat (and copy its link), or stop sharing it */
   const toggleShared = async (shared: Chat) => {
     if (shared.shared && !confirm("Stop sharing this chat? Its link stops working.")) return;
@@ -537,6 +544,14 @@ export function App({ user, onLogOut }: { user: User; onLogOut: () => void }) {
     chat.send(message, { model: model ?? undefined, answerMode, web: web && webAvailable, browser: browserOn, browserAuto, attachments, agentId: chat.threadId ? undefined : (newAgentId ?? undefined), engineId: engineChoice });
   };
 
+  // The pending message goes once its chat is the open one, loaded and not answering
+  useEffect(() => {
+    if (!pendingAsk || chat.threadId !== pendingAsk.threadId || chat.loading || chat.streaming) return;
+    setPendingAsk(null);
+    send(pendingAsk.message, []);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [pendingAsk, chat.threadId, chat.loading, chat.streaming]);
+
   // Replace message `index` and everything after it, keeping its attachments
   const replace = (index: number, message: string) => {
     const turn = chat.turns[index];
@@ -593,7 +608,7 @@ export function App({ user, onLogOut }: { user: User; onLogOut: () => void }) {
           </div>
           {view === "inbox" && <InboxTab inbox={inbox} />}
           {view === "apps" && <AppsTab />}
-          {view === "artifacts" && <ArtifactsTab opened={rest[0] ?? null} onOpen={name => pageTo(name)} onOpenChat={openChat} />}
+          {view === "artifacts" && <ArtifactsTab opened={rest[0] ?? null} onOpen={name => pageTo(name)} onOpenChat={openChat} onAskInChat={askInChat} />}
           {view === "agents" && (
             <AgentsTab
               agents={agents.agents}

@@ -7,6 +7,10 @@ apart from the apps: SPAWNER_DATA/artifacts/<name>/, with
   components, charts and diagrams, with an AGENTS.md), which the model changes;
 - `out/` and `build.log`: the last build's static site and what it wrote.
 
+Its site, as labb gets it to publish, has spawner/artifacts/pointer.js in each page: labb shows the
+page in a frame, and the script lets someone point at a part of it to ask for a change there. It's
+put in as the site is packed, not in the template, so a page that rewrites its layout keeps it.
+
 The name (a slug of the title and 6 random characters) is also where labb-sites serves it,
 /artifacts/<name>/, so it can't be guessed. Like an app, an artifact is only its folder: no table.
 Every call takes the owner, and someone else's artifact is a 404.
@@ -33,6 +37,7 @@ from fastapi import HTTPException
 from labb_spawner import limits, sources
 
 TEMPLATE = Path(os.getenv("SPAWNER_ARTIFACT_TEMPLATE", Path(__file__).resolve().parents[2] / "artifacts" / "template"))
+POINTER = Path(__file__).resolve().parents[2] / "artifacts" / "pointer.js"
 MAX_PER_OWNER = int(os.getenv("ARTIFACT_MAX", "50"))
 MAX_FILE = 1_000_000
 MAX_SOURCE = 10_000_000
@@ -249,8 +254,15 @@ def site_files(name: str) -> list[Path]:
     return [path for path in sorted(out.rglob("*")) if path.is_file() and not path.is_symlink()] if out.is_dir() else []
 
 
+def with_pointer(html: bytes) -> bytes:
+    """A page with pointer.js at the end of its body (or its end, if it has no </body>)"""
+    script = b"<script>" + POINTER.read_bytes().replace(b"</", b"<\\/") + b"</script>"
+    at = html.lower().rfind(b"</body>")
+    return html[:at] + script + html[at:] if at >= 0 else html + script
+
+
 def site(name: str, owner: str) -> bytes:
-    """The last good build's site as a .tar.gz, for labb to publish"""
+    """The last good build's site as a .tar.gz, for labb to publish, each page with pointer.js in it"""
     mine(name, owner)
     found = site_files(name)
     if not found:
@@ -259,7 +271,14 @@ def site(name: str, owner: str) -> bytes:
     packed = io.BytesIO()
     with tarfile.open(fileobj=packed, mode="w:gz") as archive:
         for path in found:
-            archive.add(path, arcname=path.relative_to(out).as_posix(), recursive=False)
+            arcname = path.relative_to(out).as_posix()
+            if path.suffix == ".html":
+                content = with_pointer(path.read_bytes())
+                info = tarfile.TarInfo(arcname)
+                info.size, info.mtime, info.mode = len(content), int(path.stat().st_mtime), 0o644
+                archive.addfile(info, io.BytesIO(content))
+            else:
+                archive.add(path, arcname=arcname, recursive=False)
     return packed.getvalue()
 
 

@@ -29,10 +29,13 @@ export function ArtifactsTab({
   opened,
   onOpen,
   onOpenChat,
+  onAskInChat,
 }: {
   opened: string | null;
   onOpen: (name: string | null) => void;
   onOpenChat: (threadId: string) => void;
+  // Send a message in a chat (null: a new one), and show it
+  onAskInChat: (threadId: string | null, message: string) => void;
 }) {
   if (opened)
     return (
@@ -40,6 +43,7 @@ export function ArtifactsTab({
         name={opened}
         onBack={() => onOpen(null)}
         onOpenChat={onOpenChat}
+        onAskInChat={onAskInChat}
       />
     );
   return <ArtifactList />;
@@ -117,10 +121,12 @@ function ArtifactView({
   name,
   onBack,
   onOpenChat,
+  onAskInChat,
 }: {
   name: string;
   onBack: () => void;
   onOpenChat: (threadId: string) => void;
+  onAskInChat: (threadId: string | null, message: string) => void;
 }) {
   const [artifact, setArtifact] = useState<ArtifactDetail | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -259,6 +265,12 @@ function ArtifactView({
           key={artifact.build?.at ?? ""}
           url={artifact.url}
           name={artifact.name}
+          // A change is asked for in the chat that made it, or in a new one (a workflow's, or its chat is gone)
+          ask={{
+            send: (message) =>
+              onAskInChat(artifact.chat ? artifact.thread : null, message),
+            busy: false,
+          }}
         />
       ) : (
         <p className="hint">

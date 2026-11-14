@@ -93,6 +93,22 @@ def test_a_build_makes_the_site_with_no_network(http, made, docker):
     assert http.get(f"/artifacts/{name}", params={"owner": "ada"}).json()["build"]["ok"] is True
 
 
+def test_its_pages_get_the_pointer_as_they_are_packed(http, made):
+    """labb shows a page in a frame and asks it what part someone points at: pointer.js, in each page
+    (at the end of its body) as the site is packed, while the build's own out/ is left as it was"""
+    name = made["name"]
+    # The fake build writes the page's text as its index.html
+    page(http, name, "<html><body><h1>Hi</h1></body></html>")
+    http.post(f"/artifacts/{name}/build", params={"owner": "ada"})
+    site = http.get(f"/artifacts/{name}/site", params={"owner": "ada"})
+    with tarfile.open(fileobj=io.BytesIO(site.content)) as archive:
+        html = archive.extractfile("index.html").read()
+        assert html.count(b"<script>") == 1 and html.index(b"labb:pointed") < html.lower().rindex(b"</body>")
+        assert b"labb:pointed" not in archive.extractfile("_next/page.js").read()
+    assert b"labb:pointed" not in (artifacts.folder(name) / "out" / "index.html").read_bytes()
+    assert artifacts.with_pointer(b"<p>no body</p>").startswith(b"<p>no body</p><script>")
+
+
 def test_a_failed_build_says_why_and_keeps_the_last_good_site(http, made):
     name = made["name"]
     page(http, name, "good")

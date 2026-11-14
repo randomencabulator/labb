@@ -1,5 +1,6 @@
-import { type ReactNode, forwardRef, useEffect, useState } from "react";
+import { type ReactNode, forwardRef, useEffect, useMemo, useState } from "react";
 import type { Attachment } from "../api";
+import { type ArtifactAsk, ArtifactAskContext } from "../artifactAsk";
 import type { Turn } from "../useChat";
 import { Composer, type ComposerHandle, type ComposerSettings } from "./Composer";
 import { type AgentIntro, MessageList } from "./MessageList";
@@ -49,11 +50,17 @@ export const Conversation = forwardRef<ComposerHandle, Props>(function Conversat
     onReplace(index, message);
   };
 
+  // A web page's card asks for a change to it in this chat (none where the chat can't go on here)
+  const artifactAsk = useMemo<ArtifactAsk | null>(
+    () => (readOnly ? null : { send: message => onSend(message, []), busy: streaming || disabled }),
+    [readOnly, onSend, streaming, disabled],
+  );
+
   const lastTurn = turns.at(-1);
   const lastReply = lastTurn ? lastTurn.parts.flatMap(part => (part.kind === "text" ? [part.text] : [])).join("\n\n") : "";
 
   return (
-    <>
+    <ArtifactAskContext.Provider value={artifactAsk}>
       <MessageList
         key={listKey}
         turns={turns}
@@ -89,6 +96,6 @@ export const Conversation = forwardRef<ComposerHandle, Props>(function Conversat
           />
         </fieldset>
       )}
-    </>
+    </ArtifactAskContext.Provider>
   );
 });
