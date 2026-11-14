@@ -3,7 +3,7 @@
 Starts and stops labb's apps, and builds them. Each app is its own files, made from a starter in
 `starters/`: its page in `frontend/` (React with shadcn/ui, the same for every starter and kept once in
 `starters/_frontend/`), and, with `python` (FastAPI) and `node` (Express), its server in `backend/`
-(`react` is a page only). `_frontend/choices.json` is what a new app is asked about its look (colours,
+(`react` is a page only; `blank` is a single plain `frontend/index.html`, served as it is with no build). `_frontend/choices.json` is what a new app is asked about its look (colours,
 spacing and shadows, font); the answers fill `{{COLOR}}`, `{{STYLE}}` and `{{FONT}}` in its `index.html`.
 
 Each app runs as two containers:
@@ -18,7 +18,8 @@ Each app runs as two containers:
 
 The page is built apart (`pages.py`): a change to `frontend/` builds it by itself a moment later
 (`npm install`, `npm run build`, in a container of `APP_PAGE_IMAGE`), and the new build replaces the
-one served at once; one that fails leaves the last good page up. Building the app (`POST
+one served at once; one that fails leaves the last good page up. A plain page (`frontend/index.html`
+and no `package.json`, as `blank` starts) isn't built: its files are served as they are. Building the app (`POST
 /apps/{id}/build`) builds the page first if it changed, then the server, and runs the new server.
 
 It's the only part of labb with the Docker socket, so it's kept off the network: only the server

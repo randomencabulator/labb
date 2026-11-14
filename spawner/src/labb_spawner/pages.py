@@ -10,7 +10,8 @@ On the spawner's volume, next to the app's src/:
   the page never shows half a build, and a build that fails leaves the last good one
 - `page.json`: the last build: {"build", "ok", "error", "at", "digest", "served", "log"}
 
-The build itself is Docker's, given by app.py (`runner(app_id, work) -> (ok, log, error)`).
+The build itself is Docker's, given by app.py (`runner(app_id, work) -> (ok, log, error)`). A plain
+page, a frontend/ with index.html and no package.json, isn't built: its files are served as they are.
 """
 
 import hashlib
@@ -48,7 +49,13 @@ def work(app_id: str) -> Path:
 
 
 def has_page(app_id: str) -> bool:
-    return (sources.source(app_id) / FRONTEND / "package.json").is_file()
+    return (sources.source(app_id) / FRONTEND / "package.json").is_file() or plain(app_id)
+
+
+def plain(app_id: str) -> bool:
+    """A page of plain files: frontend/index.html and no package.json, served as it is, with no build"""
+    root = sources.source(app_id) / FRONTEND
+    return (root / "index.html").is_file() and not (root / "package.json").is_file()
 
 
 def _files(app_id: str) -> list[str]:
@@ -157,8 +164,15 @@ def _sync(app_id: str) -> Path:
 
 def _build(app_id: str, digest: str, before: dict, runner: Runner) -> dict:
     built = _sync(app_id)
-    ok, log, error = runner(app_id, built)
     dist = built / "dist"
+    if plain(app_id):
+        # Nothing to build: its files (not what npm builds once left in page-work/) are the page
+        for name in _files(app_id):
+            (dist / name).parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(built / name, dist / name)
+        ok, log, error = True, "A plain page (frontend/index.html, no package.json): its files are served as they are.\n", None
+    else:
+        ok, log, error = runner(app_id, built)
     if ok and not (dist / "index.html").is_file():
         ok, error = False, "The page's build made no dist/index.html (frontend/'s `npm run build` should, with Vite)"
     number = int(before.get("build") or 0) + 1

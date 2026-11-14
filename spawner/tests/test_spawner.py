@@ -1,5 +1,7 @@
 """labb-spawner against a stand-in for Docker: apps are containers with labels, each on a port of the range."""
 
+import json
+
 import pytest
 from fastapi import HTTPException
 from fastapi.testclient import TestClient
@@ -9,10 +11,12 @@ from labb_spawner import app as spawner
 
 
 def starter_files(name: str) -> set[str]:
-    """What a new app from a starter has: the React frontend as frontend/, then the starter's own files"""
+    """What a new app from a starter has: the React frontend as frontend/ (for one with "frontend"),
+    then the starter's own files"""
     root = spawner.sources.STARTERS
     files = lambda folder, skip: {p.relative_to(folder).as_posix() for p in folder.rglob("*") if p.is_file() and p.name != skip}
-    return {f"frontend/{f}" for f in files(root / "_frontend", "choices.json")} | files(root / name, "starter.json")
+    shared = files(root / "_frontend", "choices.json") if json.loads((root / name / "starter.json").read_text()).get("frontend") else set()
+    return {f"frontend/{f}" for f in shared} | files(root / name, "starter.json")
 
 
 # What a new app from the React starter (the default) has
@@ -238,13 +242,15 @@ def test_a_limit_for_the_whole_server(http, monkeypatch):
 
 def test_starters(http):
     starters = http.get("/starters").json()
-    assert [s["name"] for s in starters] == ["react", "python", "node"]
+    assert [s["name"] for s in starters] == ["react", "python", "node", "blank"]
     assert all(s["title"] and s["description"] for s in starters)
     assert http.post("/apps", json={"owner": "u1", "name": "A", "starter": "cobol"}).status_code == 400
-    # Each has the React frontend, and its three questions
-    for starter in starters:
+    # Each but Blank has the React frontend, and its three questions
+    for starter in starters[:3]:
         assert [c["name"] for c in starter["choices"]] == ["color", "style", "font"]
         assert [len(c["options"]) for c in starter["choices"]] == [5, 3, 5]
+    # Blank is one plain HTML file, and asks nothing
+    assert starters[3]["choices"] == [] and starter_files("blank") == {"frontend/index.html", "README.md"}
     python = starter_files("python")
     assert {"backend/main.py", "backend/Dockerfile", "db/migrations/0001_items.sql", "frontend/src/App.jsx",
             "frontend/src/lib/api.js", "frontend/src/components/ui/card.jsx"} <= python and "Dockerfile" not in python
@@ -801,6 +807,26 @@ def test_an_app_with_only_a_page_builds_and_runs_without_a_server(http, docker):
     assert http.get(f"/apps/{app['id']}/logs", params=owner).json()["lines"]
     assert http.post(f"/apps/{app['id']}/stop", params=owner).json()["status"] == "exited"
     assert http.post(f"/apps/{app['id']}/start", params=owner).json()["status"] == "running"
+
+
+def test_a_blank_app_is_a_plain_page_served_as_it_is(http, docker):
+    app = http.post("/apps", json={"owner": "u1", "name": "<b>Mine</b>", "starter": "blank"}).json()
+    owner = {"owner": "u1"}
+    current = spawner.pages.site(app["id"]) / "current"
+    # Nothing built it: its index.html, with its name, is the page
+    assert app["server"] is False and docker.page_builds == [] and servers(docker) == []
+    assert "<title>&lt;b&gt;Mine&lt;/b&gt;</title>" in (current / "index.html").read_text()
+    assert "plain page" in http.get(f"/apps/{app['id']}/page", params=owner).json()["log"]
+    # A change, and a file beside it, are served as they are
+    http.put(f"/apps/{app['id']}/files/frontend/index.html", params=owner, json={"content": "<h1>Hi</h1>"})
+    http.put(f"/apps/{app['id']}/files/frontend/css/site.css", params=owner, json={"content": "h1 {}"})
+    page = http.get(f"/apps/{app['id']}/page", params={**owner, "wait": True}).json()
+    assert page["ok"] is True and page["changed"] is False and docker.page_builds == []
+    assert (current / "index.html").read_text() == "<h1>Hi</h1>" and (current / "css" / "site.css").read_text() == "h1 {}"
+    # Given a package.json, it's built like any other
+    http.put(f"/apps/{app['id']}/files/frontend/package.json", params=owner, json={"content": "{}"})
+    http.get(f"/apps/{app['id']}/page", params={**owner, "wait": True})
+    assert docker.page_builds == [app["id"]]
 
 
 def test_a_page_change_is_built_and_served_by_itself(http, docker, monkeypatch):
