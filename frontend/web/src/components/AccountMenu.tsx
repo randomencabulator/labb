@@ -1,9 +1,15 @@
 import { useEffect, useRef, useState } from "react";
 import type { User } from "../api";
+import { CHAT_VIEWS, type ChatView, setChatView, useChatView } from "../chatView";
 import { THEMES, type Theme } from "../theme";
 import { GearIcon, LogOutIcon } from "./Icons";
 
 const THEME_NAMES: Record<Theme, string> = { system: "System", light: "Light", dark: "Dark" };
+const VIEW_NAMES: Record<ChatView, string> = { simple: "Simple", detailed: "Detailed" };
+const VIEW_TITLES: Record<ChatView, string> = {
+  simple: "Just the replies: tool calls, to-do lists, thinking and stats are hidden",
+  detailed: "Everything a reply did: tool calls, thinking and stats",
+};
 
 type Props = {
   user: User;
@@ -13,9 +19,10 @@ type Props = {
   onLogOut: () => void;
 };
 
-/** You, at the bottom of the sidebar: who you are, Settings, the theme, and logging out (the menu opens upwards) */
+/** You, at the bottom of the sidebar: who you are, Settings, the theme, how chats are shown, and logging out (the menu opens upwards) */
 export function AccountMenu({ user, theme, onTheme, onSettings, onLogOut }: Props) {
   const [open, setOpen] = useState(false);
+  const chatView = useChatView();
   const menu = useRef<HTMLDivElement>(null);
 
   // Close on a click elsewhere, or Esc
@@ -71,6 +78,21 @@ export function AccountMenu({ user, theme, onTheme, onSettings, onLogOut }: Prop
                 onClick={() => onTheme(choice)}
               >
                 {THEME_NAMES[choice]}
+              </button>
+            ))}
+          </div>
+          <div className="menu-theme" role="group" aria-label="Chat view">
+            {CHAT_VIEWS.map(choice => (
+              <button
+                key={choice}
+                type="button"
+                role="menuitemradio"
+                aria-checked={chatView === choice}
+                className={chatView === choice ? "on" : undefined}
+                title={VIEW_TITLES[choice]}
+                onClick={() => setChatView(choice)}
+              >
+                {VIEW_NAMES[choice]}
               </button>
             ))}
           </div>

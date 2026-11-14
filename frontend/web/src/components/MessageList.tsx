@@ -11,6 +11,7 @@ import { ReadAloudButton } from "./ReadAloudButton";
 import { StatsLine } from "./StatsLine";
 import { type TodoItem, TodoList } from "./TodoList";
 import { useSpeech } from "../speech";
+import { useChatView } from "../chatView";
 
 const number = new Intl.NumberFormat();
 
@@ -180,7 +181,30 @@ function ApprovalView({ part }: { part: Extract<Part, { kind: "approval" }> }) {
   );
 }
 
-function PartView({ part, threadId, writing }: { part: Part; threadId: string | null; writing: boolean }) {
+/** A tool call in the simple view: only what it made for you to see (a published page); its to-do lists are how it works, so they're left out too */
+function SimpleToolView({ part }: { part: Extract<Part, { kind: "tool" }> }) {
+  const published = part.name === "publish_artifact" && !part.error ? publishedUrl(part.firstLine) : null;
+  if (published) return <ArtifactCard url={published} name={String(part.args.name ?? "")} />;
+  return null;
+}
+
+// What the simple view leaves out: how a reply was made, rather than the reply
+function hiddenWhenSimple(part: Part) {
+  return part.kind === "thinking" || part.kind === "compact" || part.kind === "note";
+}
+
+/** While a reply streams in the simple view and nothing is being written yet: what it's doing, in a word */
+function simpleStatus(parts: Part[]) {
+  const last = parts.at(-1);
+  if (!last || last.kind === "thinking") return "Thinking…";
+  if (last.kind === "tool" || last.kind === "compact" || last.kind === "note") return "Working…";
+  if (last.kind === "text" && !last.text.trim()) return "Thinking…";
+  // Writing, or waiting on you (an approval, a question), or an error: no status
+  return null;
+}
+
+function PartView({ part, threadId, writing, simple }: { part: Part; threadId: string | null; writing: boolean; simple: boolean }) {
+  if (simple && hiddenWhenSimple(part)) return null;
   switch (part.kind) {
     case "text":
       return (
@@ -192,7 +216,7 @@ function PartView({ part, threadId, writing }: { part: Part; threadId: string | 
     case "thinking":
       return <ThinkingView part={part} />;
     case "tool":
-      return <ToolView part={part} threadId={threadId} />;
+      return simple ? <SimpleToolView part={part} /> : <ToolView part={part} threadId={threadId} />;
     case "compact":
       return <div className="tool">🗜 Summarized the earlier messages to fit the model's context</div>;
     case "note":
@@ -275,6 +299,8 @@ type TurnProps = {
 
 function TurnView({ turn, threadId, isLast, canChange, editing, onEdit, onCancelEdit, onSaveEdit, onRegenerate, canSpeak, index }: TurnProps) {
   const streaming = turn.status === "streaming";
+  const simple = useChatView() === "simple";
+  const status = streaming ? (simple ? simpleStatus(turn.parts) : turn.parts.length === 0 ? "thinking…" : null) : null;
   const text = turn.parts
     .filter(part => part.kind === "text")
     .map(part => part.text)
@@ -316,13 +342,13 @@ function TurnView({ turn, threadId, isLast, canChange, editing, onEdit, onCancel
       )}
       {!editing &&
         turn.parts.map((part, i) => (
-          <PartView key={i} part={part} threadId={threadId} writing={streaming && i === turn.parts.length - 1} />
+          <PartView key={i} part={part} threadId={threadId} writing={streaming && i === turn.parts.length - 1} simple={simple} />
         ))}
-      {!editing && streaming && turn.parts.length === 0 && <div className="thinking">thinking…</div>}
+      {!editing && status && <div className="thinking">{status}</div>}
       {!editing && (
         <div className="turn-footer">
           {turn.status === "stopped" && <span className="stopped">Stopped</span>}
-          <StatsLine stats={turn.stats} startedAt={turn.startedAt} streaming={streaming} />
+          {!simple && <StatsLine stats={turn.stats} startedAt={turn.startedAt} streaming={streaming} />}
           <span className="turn-actions">
             {!streaming && text && <CopyButton getText={() => text} />}
             {!streaming && text && canSpeak && <ReadAloudButton getText={() => text} id={`${threadId}:${index}`} />}
