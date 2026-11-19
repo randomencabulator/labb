@@ -4,8 +4,9 @@ import { relativeTime } from "../format";
 import { type Part, type Turn, type TurnAction, lastModel, turnsReducer } from "../useChat";
 import { useModels } from "../useModels";
 import { useSkills } from "../useSkills";
+import { BrowserLive } from "./BrowserLive";
 import { Conversation } from "./Conversation";
-import { CloseIcon, NewChatIcon, RegenerateIcon } from "./Icons";
+import { CloseIcon, GlobeIcon, NewChatIcon, RegenerateIcon } from "./Icons";
 import { toast } from "./Toaster";
 
 // What an empty app chat suggests
@@ -115,6 +116,8 @@ export function AppChat({ app, onReplyEnded }: { app: App; onReplyEnded: () => v
   const [starting, setStarting] = useState(false);
   // The reply whose "going round in circles" notice was closed (its session and place), so the next one shows again
   const [dismissedStuck, setDismissedStuck] = useState<string | null>(null);
+  // The app tester's live view (this session's): watch labb use the app, or take over
+  const [showTester, setShowTester] = useState(false);
 
   const loadSessions = useCallback(() => {
     listAppSessions(app.id).then(setSessions, () => {});
@@ -350,7 +353,23 @@ export function AppChat({ app, onReplyEnded }: { app: App; onReplyEnded: () => v
         >
           <RegenerateIcon />
         </button>
+        <button
+          type="button"
+          className={showTester ? "icon-button on" : "icon-button"}
+          onClick={() => setShowTester(!showTester)}
+          disabled={app.legacy}
+          aria-pressed={showTester}
+          aria-label="App tester"
+          title="The app tester: watch labb use the app in its browser, or take over"
+        >
+          <GlobeIcon />
+        </button>
       </div>
+      {showTester && (
+        <div className="app-tester-live">
+          <BrowserLive key={threadId} threadId={threadId} source="tester" onClose={() => setShowTester(false)} />
+        </div>
+      )}
       <Conversation
         turns={turns}
         loading={loading}

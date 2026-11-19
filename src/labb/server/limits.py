@@ -113,6 +113,12 @@ LIMITS = [
     Limit("sign_in_tries", "Accounts", "Wrong passwords before waiting",
           "After this many wrong passwords for a username, each try waits longer (up to 15 minutes).", 5, 1, 100),
     Limit("inbox_kept", "Inbox", "Notifications kept per person", "Older ones are deleted, read or not.", 200, 10, 10_000),
+    Limit("tester_per_person", "Apps", "App testers open per person",
+          "How many app chats of each person may have the app tester open at once.", 2, 1, 20),
+    Limit("tester_total", "Apps", "App testers open on the server",
+          "How many app testers may be open at once, for everyone; each is a browser tab with its app.", 6, 1, 100),
+    Limit("tester_requests_per_minute", "Apps", "App tester requests per minute",
+          "How many requests an app tester's page may send to its app in a minute.", 600, 10, 100_000),
 ]
 BY_KEY = {limit.key: limit for limit in LIMITS}
 # The ones the pages check before sending (GET /limits, for anyone signed in)

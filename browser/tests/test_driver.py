@@ -568,3 +568,35 @@ def test_the_live_view(run, site):
     # Someone else can't see it
     assert run.run(run.driver.view_frame("them", "t")) is None
     assert text
+
+
+def test_a_browser_that_doesnt_start_says_why(tmp_path):
+    """Playwright's first line ("Target page, context or browser has been closed") says nothing: Chromium's own does"""
+    from labb_browser import driver as module
+
+    message = ("BrowserType.launch: Target page, context or browser has been closed\n"
+               "Browser logs:\n\n"
+               "<launching> /ms-playwright/chromium-1248/chrome-linux/chrome --disable-field-trial-config --headless\n"
+               "<launched> pid=81\n"
+               "[pid=81][err] [1115/120000.1:ERROR:chrome/browser/process_singleton_posix.cc:358] Failed to create /home/browser/.config/chromium/SingletonLock: Permission denied (13)\n"
+               "[pid=81][err] [1115/120000.2:FATAL:chrome/browser/ui/startup/bad_flags_prompt.cc:89] Check failed: false.\n"
+               "Call log:\n  - <launching> /ms-playwright/chromium-1248/chrome-linux/chrome\n")
+    reason = module.launch_reason(message)
+    assert "Permission denied" in reason and "Check failed" in reason and "Target page" not in reason
+    assert module.launch_reason("BrowserType.launch: Executable doesn't exist at /x") == "BrowserType.launch: Executable doesn't exist at /x"
+
+    class Chromium:
+        async def launch(self, **kwargs):
+            raise Exception(message)
+
+    class Playwright:
+        chromium = Chromium()
+
+    driver = Driver(tmp_path, egress=False)
+    driver.playwright = Playwright()
+    loop = asyncio.new_event_loop()
+    try:
+        error = loop.run_until_complete(driver.act("u", "t", "open", {"url": "https://example.com"}))["error"]
+    finally:
+        loop.close()
+    assert error.startswith("Chromium didn't start:") and "Permission denied" in error

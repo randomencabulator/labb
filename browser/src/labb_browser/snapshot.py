@@ -304,6 +304,16 @@ el => {
     if (/current-password|new-password|one-time-code|cc-(number|csc|exp)/.test(auto)) return true;
     return /pass(word|wd|code)|\botp\b|card.?(num|no)|cvv|cvc|\bssn\b|security.?code/i.test([e.name, e.id, e.getAttribute("aria-label"), e.placeholder].join(" "));
   };
+  // What kind of secret: the app tester lets the model type test passwords, never card numbers or codes
+  const secretKind = e => {
+    if (!isSecret(e)) return "";
+    const auto = (e.getAttribute("autocomplete") || "").toLowerCase();
+    const words = [e.name, e.id, e.getAttribute("aria-label"), e.placeholder].join(" ");
+    if (/cc-/.test(auto) || /card.?(num|no)|cvv|cvc|security.?code/i.test(words)) return "card";
+    if (/one-time-code/.test(auto) || /\botp\b|passcode/i.test(words)) return "code";
+    if (/\bssn\b/i.test(words)) return "id";
+    return "password";
+  };
   const target = el.tagName === "LABEL" && el.control ? el.control : el;
   const form = target.form || (target.closest && target.closest("form")) || null;
   const type = (target.getAttribute("type") || "").toLowerCase();
@@ -319,6 +329,7 @@ el => {
     role: target.getAttribute("role") || "",
     name: (isField(target) ? nameOf(target) : clean(el.getAttribute("aria-label") || el.innerText || el.value || el.title || nameOf(target))).slice(0, 120),
     sensitive: isSecret(target),
+    secret: secretKind(target),
     multiple: Boolean(target.multiple),
     editable: target.isContentEditable || ["INPUT", "TEXTAREA"].includes(target.tagName),
     checked: "checked" in target ? target.checked : target.getAttribute("aria-checked") === "true",

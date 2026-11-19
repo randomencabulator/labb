@@ -1,8 +1,15 @@
 // The browser the model uses, live: what its current tab shows, its tabs and address, and, when
 // `interactive`, the user's clicks and keys go to the page. What they type there goes straight to
-// the page: the model doesn't see it, and it's not kept.
+// the page: the model doesn't see it, and it's not kept. `source` "tester" is an app chat's app tester
+// instead (server/app_tester.py): no sign-ins, and its address bar takes paths in the app.
 import { type FormEvent, type KeyboardEvent, type MouseEvent, type WheelEvent, useEffect, useRef, useState } from "react";
-import { type BrowserState, browserFrame, browserInput, browserSignOut, browserState } from "../api";
+import { type BrowserState, browserFrame, browserInput, browserSignOut, browserState, testerFrame, testerInput, testerState } from "../api";
+
+type Source = "browser" | "tester";
+const SOURCES = {
+  browser: { frame: browserFrame, state: browserState, input: browserInput },
+  tester: { frame: testerFrame, state: testerState, input: testerInput },
+};
 
 const FRAME_MS = 500;
 const FRAME_MS_ACTIVE = 150;
@@ -12,7 +19,21 @@ const STATE_MS = 2000;
 
 const KEY_NAMES = new Set(["Enter", "Tab", "Backspace", "Delete", "Escape", "ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", "Home", "End", "PageUp", "PageDown"]);
 
-export function BrowserLive({ threadId, interactive: canTakeOver, onClose, note }: { threadId: string; interactive?: boolean; onClose?: () => void; note?: string }) {
+export function BrowserLive({
+  threadId,
+  interactive: canTakeOver,
+  onClose,
+  note,
+  source = "browser",
+}: {
+  threadId: string;
+  interactive?: boolean;
+  onClose?: () => void;
+  note?: string;
+  source?: Source;
+}) {
+  const api = SOURCES[source];
+  const tester = source === "tester";
   const [frame, setFrame] = useState<string | null>(null);
   const [state, setState] = useState<BrowserState | null>(null);
   const [control, setControl] = useState(Boolean(canTakeOver));
@@ -37,7 +58,7 @@ export function BrowserLive({ threadId, interactive: canTakeOver, onClose, note 
       let still = false;
       if (!document.hidden) {
         try {
-          const blob = await browserFrame(threadId);
+          const blob = await api.frame(threadId);
           if (gone) return;
           still = (blob?.size ?? 0) === size || !blob;
           size = blob?.size ?? 0;
@@ -58,12 +79,12 @@ export function BrowserLive({ threadId, interactive: canTakeOver, onClose, note 
       clearTimeout(timer);
       if (url) URL.revokeObjectURL(url);
     };
-  }, [threadId]);
+  }, [threadId, api]);
 
   useEffect(() => {
     let gone = false;
     const load = () =>
-      browserState(threadId)
+      api.state(threadId)
         .then(next => {
           if (!gone) setState(next);
         })
@@ -74,18 +95,19 @@ export function BrowserLive({ threadId, interactive: canTakeOver, onClose, note 
       gone = true;
       clearInterval(timer);
     };
-  }, [threadId]);
+  }, [threadId, api]);
 
   const current = state?.tabs.find(tab => tab.current);
-  // With nothing open there's nothing to disturb, so the address bar is free to use
+  // With nothing open there's nothing to disturb, so the address bar is free to use (not the tester's: labb opens the app)
   const nothingOpen = state !== null && state.tabs.length === 0;
+  const freeAddress = nothingOpen && !tester;
   useEffect(() => {
     if (!editing) setAddress(current?.url ?? "");
   }, [current?.url, editing]);
 
   const send = (event: Record<string, unknown>) => {
     lastInput.current = Date.now();
-    browserInput(threadId, event).then(() => setProblem(null), e => setProblem((e as Error).message));
+    api.input(threadId, event).then(() => setProblem(null), e => setProblem((e as Error).message));
   };
 
   // Where on the page, from where on its picture
@@ -116,9 +138,15 @@ export function BrowserLive({ threadId, interactive: canTakeOver, onClose, note 
   const go = (event: FormEvent) => {
     event.preventDefault();
     setEditing(false);
-    if (!address.trim()) return;
+    const typed = address.trim();
+    if (!typed) return;
+    // The tester's address is a path in the app, on the app's own (made-up) origin
+    if (tester && (!current || !typed.startsWith("/"))) {
+      setProblem("Type a path in the app, like /items");
+      return;
+    }
     setControl(true);
-    send({ type: "open", url: address.trim() });
+    send({ type: "open", url: tester && current ? new URL(typed, current.url).href : typed });
   };
 
   const signOut = async () => {
@@ -140,8 +168,8 @@ export function BrowserLive({ threadId, interactive: canTakeOver, onClose, note 
           <input
             aria-label="Address"
             value={address}
-            readOnly={!control && !nothingOpen}
-            placeholder="Type an address"
+            readOnly={tester ? !control || nothingOpen : !control && !freeAddress}
+            placeholder={tester ? "A path in the app, like /items" : "Type an address"}
             onFocus={() => setEditing(true)}
             onBlur={() => setEditing(false)}
             onChange={event => setAddress(event.target.value)}
@@ -190,7 +218,7 @@ export function BrowserLive({ threadId, interactive: canTakeOver, onClose, note 
           <img
             ref={image}
             src={frame}
-            alt={current ? `The browser, showing ${current.title || current.url}` : "The browser"}
+            alt={current ? `${tester ? "The app tester" : "The browser"}, showing ${current.title || current.url}` : tester ? "The app tester" : "The browser"}
             draggable={false}
             onClick={event => control && send({ type: "click", ...at(event) })}
             onDoubleClick={event => control && send({ type: "click", clicks: 2, ...at(event) })}
@@ -202,14 +230,14 @@ export function BrowserLive({ threadId, interactive: canTakeOver, onClose, note 
             onWheel={event => control && send({ type: "wheel", dx: event.deltaX, dy: event.deltaY, ...at(event) })}
           />
         ) : (
-          <p className="hint">Nothing is open yet. Type an address above, or let the agent open a page.</p>
+          <p className="hint">{tester ? "The app tester has nothing open: labb opens the app when it tests it." : "Nothing is open yet. Type an address above, or let the agent open a page."}</p>
         )}
       </div>
       {note && <p className="hint browser-note">{note}</p>}
       <div className="browser-foot">
         {problem ? <span className="bad">{problem}</span> : <span className="hint">{control ? "What you type here goes to the page, not to the model." : "Watching."}</span>}
         <span className="spacer" />
-        <button type="button" className="link-button" onClick={signOut}>Sign out of every site</button>
+        {!tester && <button type="button" className="link-button" onClick={signOut}>Sign out of every site</button>}
       </div>
     </div>
   );

@@ -44,7 +44,7 @@ from labb import skills
 from labb.server import agents
 from labb.server import agents_routes
 from labb.server import defaults, defaults_routes
-from labb.server import app_keys, app_tools, apps_routes, artifact_tools, artifacts_routes
+from labb.server import app_keys, app_tester, app_tools, apps_routes, artifact_tools, artifacts_routes
 from labb.server import auth_routes
 from labb.server import browser_routes, browser_sites
 from labb.server import connections
@@ -211,6 +211,7 @@ app.include_router(browser_routes.router)
 app.include_router(pcs_routes.router)
 app.include_router(notes_routes.router)
 app.include_router(apps_routes.router)
+app.include_router(app_tester.router)
 app.include_router(app_keys.router)
 
 # The providers and default model the admins set (Settings → Models), and who may use which
@@ -550,6 +551,8 @@ def update_thread(thread_id: str, update: ChatUpdate, user: dict = Depends(curre
 def delete_thread(thread_id: str, user: dict = Depends(current_user)):
     check_access(thread_id, user)
     chats.delete_chat(thread_id)
+    # An app chat's tester, if it has one open
+    app_tester.chat_deleted(user["id"], thread_id)
     # The web pages it made go with it, in the background: they're on the spawner and labb-sites
     if artifact_tools.enabled():
         threading.Thread(target=artifact_tools.remove_all, args=(user["id"], thread_id), daemon=True).start()
@@ -931,6 +934,8 @@ def inspection_config(thread_id: str, user: dict, options: ContextOptions) -> di
         configurable["pcs"] = True
     if (app_id := app_of_thread(thread_id)) and (found := app_tools.owned(app_id, user["id"])):
         configurable["app"] = {"id": found["id"], "name": found["name"]}
+        if app_tester.enabled():
+            configurable["app_tester"] = {"scheme": "https"}
     if thread_id.startswith("task-"):
         configurable["task"] = {"thread_id": thread_id}
     return {"configurable": configurable}
@@ -1058,6 +1063,10 @@ async def chat(request: ChatRequest, http: Request, user: dict = Depends(current
     configurable = {"user_id": user["id"]}
     if the_app:
         configurable["app"] = the_app
+        # The app tester asks the person before it changes the app's data: only someone signed in to the
+        # page, not an API key. Its page is opened on the scheme labb was, as the app is.
+        if app_tester.enabled() and not bearer_key(http):
+            configurable["app_tester"] = {"scheme": http.url.scheme}
     # Web pages the model builds (tools/artifacts.py), opened on labb-sites at this server's host name
     elif artifact_tools.enabled():
         configurable["artifacts"] = True

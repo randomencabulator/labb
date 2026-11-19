@@ -11,7 +11,7 @@ You'll get an answer within a week. Once it's fixed, the fix is released and the
 - The server: accounts and sessions, API keys, the gateway to Ollama and the crawler, documents, memories, agents, skills, tasks, and the install script it serves.
 - labb in the terminal: its permission checks for commands and files, and that a folder's own `.labb/` (hooks, MCP servers, remembered commands) needs agreeing to before it counts.
 - labb-web-search-crawler: its refusal of private addresses and its robots.txt handling.
-- labb-browser and the browser tools: its refusal of private addresses, keeping people's browsers and sign-ins apart, sensitive fields staying out of the model's reach, and what asks for approval. A page talking the model into something it then has approved isn't in scope: read what you approve.
+- labb-browser and the browser tools: its refusal of private addresses (the route's check and the way out, `egress.py`), keeping people's browsers and sign-ins apart, sensitive fields staying out of the model's reach, and what asks for approval. A page talking the model into something it then has approved isn't in scope: read what you approve.
 
 ## Running it safely
 

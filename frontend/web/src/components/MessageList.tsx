@@ -13,6 +13,9 @@ import { type TodoItem, TodoList } from "./TodoList";
 import { useSpeech } from "../speech";
 import { useChatView } from "../chatView";
 
+// An approval from the app tester shows its page (tools/app_tester.py sends "tester:<thread>")
+const TESTER_VIEW = "tester:";
+
 const number = new Intl.NumberFormat();
 
 type ToolPart = Extract<Part, { kind: "tool" }>;
@@ -220,7 +223,11 @@ function ApprovalView({ part }: { part: Extract<Part, { kind: "approval" }> }) {
       {/* Under the answer, so a tall page never pushes it out of reach */}
       {part.view && !closed && (
         <div className={part.handover ? undefined : "approval-preview"}>
-          <BrowserLive threadId={part.view} interactive={part.handover} />
+          {part.view.startsWith(TESTER_VIEW) ? (
+            <BrowserLive threadId={part.view.slice(TESTER_VIEW.length)} source="tester" />
+          ) : (
+            <BrowserLive threadId={part.view} interactive={part.handover} />
+          )}
         </div>
       )}
     </div>

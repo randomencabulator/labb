@@ -17,11 +17,11 @@ import fnmatch
 from typing import NamedTuple
 
 from labb import connections, engine
-from labb.tools import (apps, artifacts, browser, delegate, documents, edits, files, github, gmail, goal, google_calendar, history, loop, memory,
+from labb.tools import (app_tester, apps, artifacts, browser, delegate, documents, edits, files, github, gmail, goal, google_calendar, history, loop, memory,
                             notes, notion, outlook_calendar, outlook_mail, pcs, questions, shell, skill_writing, skills, task, todo, tool_search, web)
 
 TOOLSETS = [web, browser, documents, google_calendar, gmail, outlook_calendar, outlook_mail, github, notion, memory, skills, skill_writing,
-            delegate, files, edits, shell, task, todo, goal, notes, questions, history, loop, pcs, apps, artifacts, tool_search]
+            delegate, files, edits, shell, task, todo, goal, notes, questions, history, loop, pcs, apps, app_tester, artifacts, tool_search]
 
 # Every tool, for running the tool calls
 tools = [tool for toolset in TOOLSETS for tool in toolset.TOOLS]
@@ -140,6 +140,12 @@ def offered_for(config: dict | None) -> frozenset[str] | None:
     # skills, which a small model only wanders into (its notes are the app's own: see tools/notes.py)
     if configurable.get("app") and not configurable.get("agent"):
         allowed = ((allowed if allowed is not None else everything) | {"apps"}) - APP_CHATS_WITHOUT
+        # And its tester, where the server has one and someone's there to answer what it asks (/chat sets it)
+        if configurable.get("app_tester"):
+            allowed |= {"app_tester"}
+    # Never an agent's, even one whose toolsets name it
+    if configurable.get("agent") and allowed is not None and "app_tester" in allowed:
+        allowed = allowed - {"app_tester"}
     # Notes are a project's, or the person's on the server: a run with neither has none
     if not notes.usable(config):
         allowed = (allowed if allowed is not None else everything) - {"notes"}

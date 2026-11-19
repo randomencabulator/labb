@@ -567,6 +567,25 @@ export async function browserFrame(threadId: string): Promise<Blob | null> {
   return (await check(response)).blob();
 }
 
+const testerPath = (threadId: string, what: string) => `/app-tester/view/${encodeURIComponent(threadId)}/${what}`;
+
+/** What an app chat's tester shows (the model's browser on the user's own app); null when nothing's open */
+export async function testerFrame(threadId: string): Promise<Blob | null> {
+  const response = await request(testerPath(threadId, "frame"));
+  if (response.status === 404) return null;
+  return (await check(response)).blob();
+}
+
+/** The app tester's tabs */
+export async function testerState(threadId: string): Promise<BrowserState> {
+  return (await check(await request(testerPath(threadId, "state")))).json();
+}
+
+/** Something the user did in the app tester's live view, taking over */
+export async function testerInput(threadId: string, event: Record<string, unknown>) {
+  await check(await request(testerPath(threadId, "input"), { method: "POST", ...json({ event }) }));
+}
+
 /** Something the user did in the live view */
 export async function browserInput(threadId: string, event: Record<string, unknown>) {
   await check(await request(browserPath(threadId, "input"), { method: "POST", ...json({ event }) }));

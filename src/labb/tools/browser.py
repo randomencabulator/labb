@@ -115,7 +115,7 @@ class _Here:
         threading.Thread(target=self.loop.run_forever, daemon=True, name="browser").start()
         headless = os.getenv("LABB_BROWSER_HEADLESS", "").lower() in ("1", "true", "yes") or not has_display()
         self.headless = headless
-        self.driver = Driver(settings.USER_DIR / "browser", allow_private=True, headless=headless)
+        self.driver = Driver(settings.USER_DIR / "browser", allow_private=True, headless=headless, egress=False)
         atexit.register(self.close)
 
     def run(self, coroutine, timeout: float = 120):
@@ -347,10 +347,8 @@ def browser_look(start: int = 0, find: str = "", screenshot: bool = False, confi
     if "error" in result:
         return _reply(result)
     if result.get("image"):
-        _images[thread] = result["image"]
-        while len(_images) > MAX_IMAGES:
-            del _images[next(iter(_images))]
-        return f"{result['text']}\n\n[The screenshot comes with the next message.]"
+        keep_screenshot(thread, result["image"])
+        return f"{result['text']}\n\n{SCREENSHOT_NEXT}"
     if screenshot and not can_see:
         return f"{result['text']}\n\n[This model can't see images, so there's no screenshot.]"
     return result["text"]
@@ -613,8 +611,20 @@ def _keep_signins(user: str):
             pass
 
 
+# What a tool's result ends with when it took a screenshot, and the tools that take them (the app tester's too)
+SCREENSHOT_NEXT = "[The screenshot comes with the next message.]"
+SCREENSHOT_TOOLS = frozenset({"browser_look", "test_app_look"})
+
+
+def keep_screenshot(thread: str, image: str):
+    """A screenshot for the model's next call (screenshot_for), not kept in the chat"""
+    _images[thread] = image
+    while len(_images) > MAX_IMAGES:
+        del _images[next(iter(_images))]
+
+
 def screenshot_for(messages: list, config: RunnableConfig | None) -> str | None:
-    """The screenshot browser_look just took, if the last thing that happened is that call"""
+    """The screenshot browser_look (or test_app_look) just took, if the last thing that happened is that call"""
 
     thread = _who(config)[1]
     if thread not in _images:
@@ -622,7 +632,7 @@ def screenshot_for(messages: list, config: RunnableConfig | None) -> str | None:
     for message in reversed(messages):
         if message.type != "tool":
             return None
-        if message.name == "browser_look" and "[The screenshot comes with the next message.]" in message.text:
+        if message.name in SCREENSHOT_TOOLS and SCREENSHOT_NEXT in message.text:
             return _images[thread]
     return None
 

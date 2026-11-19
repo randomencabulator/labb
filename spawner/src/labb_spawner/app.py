@@ -35,10 +35,12 @@ for the app's own users (kept in its database's `auth` schema). `PATCH /apps/{id
 labb (null: none), kept like a secret; the app restarts with them.
 
 An app is `{"id", "name", "owner", "port", "status", "detail", "restarts", "created", "build",
-"legacy", "upstream", "memory_limit", "page", "page_build"}`:
+"legacy", "upstream", "api_port", "api_upstream", "memory_limit", "page", "page_build"}`:
 - `port`: its own port of APP_PORT_FIRST–APP_PORT_LAST, where people open it (http://labb.lan:9100).
   The app's front is published on it itself, straight to the browser.
 - `upstream`: where the server checks it answers.
+- `api_port`, `api_upstream`: its API's port and where it answers, if it has one (labb's app tester
+  passes the page's requests to both).
 - `status`: Docker's (`running`, `exited`, `restarting`, `created`), the front's, or the server's
   when the front runs and it doesn't; `detail` says why one isn't running (stopped by its owner,
   idle, out of memory, crashed with an exit code), or that it was restarted after crashing.
@@ -62,6 +64,14 @@ Everything about an app but its source is kept on its front, as labels: the cont
 which heal() makes a front and a server of). The server says whose app it is
 (`owner`), and only sees and changes that person's.
 
+Scratch copies, for labb's app tester: `POST /apps/{id}/scratch?owner=` runs a copy of the app, as its
+current build, with empty data (an empty /data, an empty database with its migrations applied, an API
+of its own if the app has one) and none of its secrets, and answers where it is; `DELETE
+/apps/{id}/scratch/{scratch}?owner=` removes it. Its containers are labelled `labb.scratch*`, never
+`labb.app*`, so nothing that lists, heals or sweeps apps sees them; they're on the apps' network
+only, not on a port of the machine. Each is kept in SPAWNER_DATA/scratch/<scratch>/, which a
+sweep goes through: an hour old (APP_SCRATCH_MINUTES), or its app gone, and it's removed.
+
 Artifacts (artifacts.py) are pages the agent builds in a labb chat, in a folder of their own
 (SPAWNER_DATA/artifacts/<name>/): `GET|POST /artifacts`, `GET|DELETE /artifacts/{name}`,
 `GET|PUT|DELETE /artifacts/{name}/files[/{path}]` and `POST /artifacts/{name}/build`, which builds
@@ -73,8 +83,10 @@ keep it unpublished, reachable only by the server, with a token (see compose.yam
 """
 
 import hashlib
+import json
 import os
 import secrets
+import shutil
 import socket
 import sys
 import threading
@@ -305,6 +317,10 @@ def describe(container) -> dict:
         "legacy": f"{LABEL}.build" not in labels,
         "port": port,
         "upstream": upstream(container, app_id),
+        # Its API, for labb's app tester, which passes the page's requests on (there may be none: it's
+        # only there once its database API is on)
+        "api_port": api_port(port) if port else 0,
+        "api_upstream": api_upstream(app_id, port),
         "memory_limit": limits.get("app_memory_mb"),
         "database": appdata.database_password(app_id) is not None,
     }
@@ -340,6 +356,14 @@ def upstream(container, app_id: str) -> str:
         return f"http://labb-app-{app_id}:{APP_PORT}"
     port = container.labels.get(f"{LABEL}.port", "")
     return f"http://{UPSTREAM_HOST}:{port}" if port else ""
+
+
+def api_upstream(app_id: str, port: int) -> str:
+    """Where its API's container answers, as upstream() for the app: on the apps' network by name,
+    else where it's published"""
+    if NETWORK:
+        return f"http://labb-app-{app_id}-api:{APP_PORT}"
+    return f"http://{UPSTREAM_HOST}:{api_port(port)}" if port and PUBLISH else ""
 
 
 def containers(**labels: str) -> list:
@@ -1092,6 +1116,11 @@ def watch_loop():
         except Exception as e:
             print(f"labb-spawner: putting the apps right failed: {e}", file=sys.stderr)
         try:
+            for scratch_id in scratch_sweep(time.time()):
+                print(f"labb-spawner: removed the scratch copy {scratch_id}", file=sys.stderr)
+        except Exception as e:
+            print(f"labb-spawner: removing old scratch copies failed: {e}", file=sys.stderr)
+        try:
             for app_id in data_sweep():
                 print(f"labb-spawner: stopped app {app_id}, its data is over the limit", file=sys.stderr)
             if limits.get("app_idle_minutes") > 0:
@@ -1707,6 +1736,8 @@ def last_build(app_id: str, owner: str):
 @app.delete("/apps/{app_id}", dependencies=[Depends(authorized)], status_code=204)
 def remove_app(app_id: str, owner: str):
     find(app_id, owner).remove(force=True)
+    if found := scratch_of(app_id):
+        remove_scratch(found["id"])
     server_follows(app_id, "remove")
     api_follows(app_id, "remove")
     pages.forget(app_id)
@@ -1716,6 +1747,246 @@ def remove_app(app_id: str, owner: str):
     _traffic.pop(app_id, None)
     remove_images(app_id)
     sources.remove(app_id)
+    return Response(status_code=204)
+
+
+# --- Scratch copies, for labb's app tester -------------------------------------------------------
+
+SCRATCH_LABEL = "labb.scratch"
+SCRATCH_MINUTES = float(os.getenv("APP_SCRATCH_MINUTES", "60"))
+SCRATCH_MAX_TOTAL = int(os.getenv("APP_SCRATCH_MAX_TOTAL", "4"))
+# How long a new copy's containers have to be running
+SCRATCH_START_SECONDS = 15
+SCRATCH_ID = re.compile(r"[0-9a-f]{12}")
+
+
+def scratch_folder(scratch_id: str) -> Path:
+    if not SCRATCH_ID.fullmatch(scratch_id):
+        raise HTTPException(400, "Not a scratch copy's id")
+    return sources.DATA / "scratch" / scratch_id
+
+
+def _scratch_record(scratch_id: str) -> dict | None:
+    try:
+        return json.loads((scratch_folder(scratch_id) / "scratch.json").read_text())
+    except (OSError, ValueError, HTTPException):
+        return None
+
+
+def _save_scratch(record: dict):
+    folder = scratch_folder(record["id"])
+    folder.mkdir(parents=True, exist_ok=True)
+    partial = folder / "scratch.json.partial"
+    partial.write_text(json.dumps(record))
+    os.replace(partial, folder / "scratch.json")
+
+
+def scratches() -> list[dict]:
+    root = sources.DATA / "scratch"
+    if not root.is_dir():
+        return []
+    found = []
+    for folder in root.iterdir():
+        if SCRATCH_ID.fullmatch(folder.name):
+            # One whose record wasn't written (the spawner stopped as it made it) still goes
+            found.append(_scratch_record(folder.name) or {"id": folder.name, "app": "", "created": 0, "database": True})
+    return found
+
+
+def scratch_of(app_id: str) -> dict | None:
+    return next((r for r in scratches() if r.get("app") == app_id), None)
+
+
+def scratch_containers(scratch_id: str) -> list:
+    return client().containers.list(all=True, filters={"label": [f"{SCRATCH_LABEL}.id={scratch_id}"]})
+
+
+def remove_scratch(scratch_id: str) -> bool:
+    """Its containers, its database and its folder, gone; False if its database couldn't be dropped
+    (it's kept, for the sweep to try again)"""
+    for container in scratch_containers(scratch_id):
+        try:
+            container.remove(force=True)
+        except (APIError, NotFound):
+            pass
+    record = _scratch_record(scratch_id) or {"database": True}
+    # Never a real app's: ids are random, but a database is too much to lose to a coincidence
+    if record.get("database") and database.available() and not containers(id=scratch_id):
+        try:
+            database.drop(scratch_id)
+        except (database.DatabaseError, psycopg.Error) as e:
+            print(f"labb-spawner: the scratch copy {scratch_id}'s database wasn't dropped: {e}", file=sys.stderr)
+            return False
+    shutil.rmtree(scratch_folder(scratch_id), ignore_errors=True)
+    return True
+
+
+def scratch_sweep(now: float) -> list[str]:
+    """Copies an hour old, or whose app is gone, removed"""
+    gone = []
+    for record in scratches():
+        old = now - float(record.get("created") or 0) > SCRATCH_MINUTES * 60
+        if old or not record.get("app") or not containers(id=record["app"]):
+            if remove_scratch(record["id"]):
+                gone.append(record["id"])
+    return gone
+
+
+def _scratch_data(folder: Path) -> Path:
+    """Its own empty /data, the app's user's, as appdata.ensure_data makes an app's"""
+    path = folder / "data"
+    path.mkdir(parents=True, exist_ok=True)
+    if os.geteuid() == 0:
+        os.chown(path, appdata.APP_UID, appdata.APP_UID)
+        path.chmod(0o700)
+    else:
+        path.chmod(0o777)
+    return path
+
+
+def _scratch_where() -> dict:
+    """On the apps' network, where labb's server reaches it by name; from a checkout without one, on a
+    port of this machine's loopback that Docker picks"""
+    ensure_network()
+    found = {"network": apps_network()}
+    if not NETWORK:
+        found["ports"] = {f"{APP_PORT}/tcp": ("127.0.0.1", None)}
+    return found
+
+
+def _scratch_upstream(container) -> str:
+    if NETWORK:
+        return f"http://{container.name}:{APP_PORT}"
+    container.reload()
+    published = (container.attrs.get("NetworkSettings", {}).get("Ports") or {}).get(f"{APP_PORT}/tcp") or []
+    if not published:
+        raise HTTPException(502, "The scratch copy has no address to reach it at")
+    return f"http://{UPSTREAM_HOST}:{published[0]['HostPort']}"
+
+
+def _scratch_running(held: list) -> str | None:
+    """Waits for its containers to be running; what went wrong if one isn't"""
+    deadline = time.monotonic() + SCRATCH_START_SECONDS
+    while True:
+        for container in held:
+            container.reload()
+        down = [c for c in held if c.status != "running"]
+        if not down:
+            return None
+        if time.monotonic() > deadline or any(c.status in ("exited", "dead") for c in down):
+            container = down[0]
+            output = container.logs(tail=CRASH_TAIL).decode("utf-8", "replace").strip()
+            return f"{container.name} is {container.status}" + (f":\n{output}" if output else "")
+        time.sleep(0.3)
+
+
+def scratch_about(record: dict) -> dict:
+    return {key: record.get(key) for key in ("id", "build", "upstream", "api_upstream", "database", "api", "left_out")}
+
+
+def make_scratch(app_id: str, owner: str, front) -> dict:
+    """A copy of the app as its current build, with empty data and none of its secrets"""
+    labels = front.labels
+    if f"{LABEL}.build" not in labels:
+        raise HTTPException(409, "This app is from before apps were built from their files, so it has no build to copy")
+    build, name = int(labels[f"{LABEL}.build"]), labels.get(f"{LABEL}.name", "")
+    scratch_id = uuid.uuid4().hex[:12]
+    while containers(id=scratch_id) or scratch_folder(scratch_id).exists():
+        scratch_id = uuid.uuid4().hex[:12]
+    variables = appdata.settings(app_id)
+    record = {"id": scratch_id, "app": app_id, "owner": owner, "build": build, "created": time.time(), "database": False,
+              "api": False, "upstream": "", "api_upstream": "",
+              # What it runs without: the app's secrets, and labb's key if it has one
+              "left_out": [v["name"] for v in variables if v["secret"]] + (["LABB_URL", "LABB_API_KEY"] if appdata.uses_labb(app_id) else [])}
+    _save_scratch(record)
+    tag = {SCRATCH_LABEL: app_id, f"{SCRATCH_LABEL}.id": scratch_id, f"{SCRATCH_LABEL}.owner": owner, f"{SCRATCH_LABEL}.build": str(build)}
+    cpus, processes = int(limits.get("app_cpu_percent") * 1e9), limits.get("app_processes")
+    try:
+        env = {v["name"]: v["value"] for v in variables if not v["secret"] and v["value"] is not None}
+        env |= {"APP_NAME": name, "PORT": str(APP_PORT)}
+        held = []
+        if appdata.database_password(app_id) is not None:
+            if not database.available():
+                raise HTTPException(503, "This server has no database for apps, so a copy of this app can't have one")
+            record["database"] = True
+            _save_scratch(record)
+            password = database.create(scratch_id)
+            database.ensure_auth(scratch_id)
+            try:
+                database.migrate(scratch_id, password, migrations_of(app_id))
+            except database.MigrationError as e:
+                raise HTTPException(409, f"The app's migration {e} failed on an empty database, so there's no copy to test. "
+                                         "Fix the migration (a new one, if it ran on the app already)")
+            env["DATABASE_URL"] = database.url(scratch_id, password)
+            if appdata.api_secrets(app_id) is not None:
+                made = database.enable_api(scratch_id)
+                record["api"] = True
+                _save_scratch(record)
+                api = client().containers.run(
+                    backend_image(), name=f"labb-app-{scratch_id}-api", detach=True, labels={**tag, f"{SCRATCH_LABEL}.part": "api"},
+                    environment={"API_DB_URI": database.api_url(scratch_id, made["password"]), "API_JWT_SECRET": secrets.token_urlsafe(48),
+                                 "AUTH_DB_URI": database.auth_url(scratch_id, made["auth_password"]), "AUTH_SIGNUPS": "1",
+                                 "PORT": str(APP_PORT)},
+                    mem_limit=API_MEMORY, nano_cpus=cpus, pids_limit=processes, tmpfs={"/tmp": "size=16m"}, **LOCKED_DOWN,
+                    **_scratch_where())
+                held.append(api)
+                wait_for_api(api)
+                record["api_upstream"] = _scratch_upstream(api)
+        if has_server(front) and server_image(app_id, build):
+            held.append(client().containers.run(
+                image_of(app_id, build), name=f"labb-app-{scratch_id}-server", detach=True,
+                labels={**tag, f"{SCRATCH_LABEL}.part": "server"}, environment=env,
+                volumes={host_path(_scratch_data(scratch_folder(scratch_id))): {"bind": "/data", "mode": "rw"}},
+                mem_limit=limits.get("app_memory_mb"), nano_cpus=cpus, pids_limit=processes, tmpfs={"/tmp": "size=64m"},
+                network=apps_network(), **LOCKED_DOWN))
+        site = pages.site(app_id)
+        site.mkdir(parents=True, exist_ok=True)
+        page = client().containers.run(
+            front_image(), name=f"labb-app-{scratch_id}", detach=True, labels={**tag, f"{SCRATCH_LABEL}.part": "front"},
+            environment={"SERVER": f"labb-app-{scratch_id}-server:{APP_PORT}"}, volumes={host_path(site): {"bind": "/srv", "mode": "ro"}},
+            mem_limit=FRONT_MEMORY, nano_cpus=cpus, pids_limit=processes, tmpfs={"/tmp": "size=16m"}, **LOCKED_DOWN, **_scratch_where())
+        held.append(page)
+        if problem := _scratch_running(held):
+            raise HTTPException(502, f"The scratch copy didn't start: {problem}")
+        record["upstream"] = _scratch_upstream(page)
+        _save_scratch(record)
+        return scratch_about(record)
+    except HTTPException:
+        remove_scratch(scratch_id)
+        raise
+    except (database.DatabaseError, psycopg.Error) as e:
+        remove_scratch(scratch_id)
+        raise HTTPException(502, f"The scratch copy's database couldn't be made: {e}")
+    except APIError as e:
+        remove_scratch(scratch_id)
+        raise HTTPException(502, f"Docker couldn't start the scratch copy: {e.explanation or e}")
+
+
+@app.post("/apps/{app_id}/scratch", dependencies=[Depends(authorized)])
+def new_scratch(app_id: str, owner: str):
+    """The app's scratch copy: the one it has if that's of its current build and running, else a new one"""
+    front = find(app_id, owner)
+    build = int(front.labels.get(f"{LABEL}.build", "0"))
+    with app_lock(app_id):
+        if found := scratch_of(app_id):
+            held = scratch_containers(found["id"])
+            if found.get("build") == build and found.get("upstream") and held and all(c.status == "running" for c in held):
+                return scratch_about(found)
+            remove_scratch(found["id"])
+        if len(scratches()) >= SCRATCH_MAX_TOTAL:
+            scratch_sweep(time.time())
+            if len(scratches()) >= SCRATCH_MAX_TOTAL:
+                raise HTTPException(503, f"The server has {SCRATCH_MAX_TOTAL} scratch copies already; try again later")
+        return make_scratch(app_id, owner, front)
+
+
+@app.delete("/apps/{app_id}/scratch/{scratch_id}", dependencies=[Depends(authorized)], status_code=204)
+def drop_scratch(app_id: str, scratch_id: str, owner: str):
+    find(app_id, owner)
+    record = _scratch_record(scratch_id) if SCRATCH_ID.fullmatch(scratch_id) else None
+    if record and record.get("app") == app_id:
+        with app_lock(app_id):
+            remove_scratch(scratch_id)
     return Response(status_code=204)
 
 

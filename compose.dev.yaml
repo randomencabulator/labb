@@ -16,6 +16,11 @@ services:
     build: ./browser
     image: labb-browser:dev
     pull_policy: build
+  # The same image as the browser, run as the app tester
+  app-tester:
+    build: ./browser
+    image: labb-browser:dev
+    pull_policy: build
   sandbox:
     build: ./sandbox
     image: labb-sandbox:dev

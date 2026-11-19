@@ -5,7 +5,10 @@ not what they have open.
 `act` does one thing and answers {"text": what happened and the page as it is now}, with
 {"error": …} for what went wrong, said for the model. Nothing here decides what needs asking:
 labb's tools do (tools/browser.py), with `inspect`. What's here regardless of who's calling: no
-private addresses unless allowed, and sensitive fields aren't filled in by the model."""
+private addresses unless allowed, and sensitive fields aren't filled in by the model. Private
+addresses are checked twice: by the route, on every request (`_route`), and where Chromium's
+connections go out (egress.py), which looks each name up once and connects to the address it checked,
+so a name can't answer one address to the route and another to Chromium."""
 
 import asyncio
 import base64
@@ -15,12 +18,14 @@ import mimetypes
 import os
 import re
 import shutil
+import sys
 import tempfile
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
 
 from labb_browser import snapshot, urls
+from labb_browser.egress import Egress
 
 WIDTH, HEIGHT = 1280, 800
 SETTLE_SECONDS = 6
@@ -91,10 +96,13 @@ class Profile:
 
 
 class Driver:
-    def __init__(self, data_dir: str | Path, allow_private: bool = False, headless: bool = True):
+    def __init__(self, data_dir: str | Path, allow_private: bool = False, headless: bool = True, egress: bool = True):
         self.data_dir = Path(data_dir)
         self.allow_private = allow_private
         self.headless = headless
+        # Chromium's way out (egress.py); not for the terminal's browser on someone's own machine, which
+        # opens private addresses anyway and may need the machine's own proxy
+        self.egress = Egress(lambda: self.allow_private) if egress else None
         self.playwright = None
         self.browser = None
         self.profiles: dict[str, Profile] = {}
@@ -114,7 +122,19 @@ class Driver:
                 from playwright.async_api import async_playwright
                 if self.playwright is None:
                     self.playwright = await async_playwright().start()
-                self.browser = await self.playwright.chromium.launch(headless=self.headless, channel="chromium" if self.headless else None)
+                way_out = {}
+                if self.egress is not None:
+                    port = await self.egress.start()
+                    # Loopback too (Chromium leaves it out by default), and WebRTC only through it, or its UDP goes around
+                    way_out = {"proxy": {"server": f"http://127.0.0.1:{port}", "bypass": "<-loopback>"},
+                               "args": ["--force-webrtc-ip-handling-policy=disable_non_proxied_udp"]}
+                try:
+                    self.browser = await self.playwright.chromium.launch(headless=self.headless, channel="chromium" if self.headless else None,
+                                                                         **way_out)
+                except Exception as e:
+                    # Playwright's message has Chromium's own output after its first line: that's what says why
+                    print(f"labb-browser: Chromium didn't start: {e}", file=sys.stderr, flush=True)
+                    raise Problem(f"Chromium didn't start: {launch_reason(str(e))} (the browser service's log has all of it)")
                 # Whatever a browser that went away had open is gone with it
                 self.profiles.clear()
             if self.sweeper is None:
@@ -324,6 +344,8 @@ class Driver:
             await self.browser.close()
         if self.playwright:
             await self.playwright.stop()
+        if self.egress is not None:
+            await self.egress.close()
         self.browser = self.playwright = None
         self._lock = self._paste_lock = None
 
@@ -479,6 +501,8 @@ class Driver:
             problem = first_line(e)
             if "ERR_BLOCKED_BY_CLIENT" in problem:
                 raise Problem("That address leads to a private or local one, which this browser doesn't open.")
+            if "ERR_TUNNEL_CONNECTION_FAILED" in problem:
+                raise Problem(f"Couldn't open {target}: it's a private or local address, which this browser doesn't open, or it can't be reached.")
             if "interrupted by another navigation" not in problem and "Download is starting" not in problem:
                 raise Problem(f"Couldn't open {target} ({problem})")
         did = f"Opened {page.url}" + (f" (the site answered {status})" if status and status >= 400 else "")
@@ -872,6 +896,20 @@ class Driver:
         """After the user took over: what they signed in to is kept right away"""
         if (profile := self.profiles.get(user)) and profile.changed:
             await self._save(profile)
+
+
+# Lines of Chromium's output on a failed start that say why
+LAUNCH_CLUES = re.compile(r"FATAL|ERROR|Check failed|Permission denied|No such file|error while loading|Resource temporarily|"
+                          r"cannot|Cannot|Failed to|failed to|Trace/breakpoint|Killed|out of memory", re.I)
+
+
+def launch_reason(message: str) -> str:
+    """Why Chromium didn't start, from Playwright's message: the lines of Chromium's output that say so"""
+    lines = [line.strip() for line in message.splitlines() if line.strip()]
+    found = [line for line in lines[1:] if LAUNCH_CLUES.search(line) and not line.startswith("- <launching>")]
+    if not found:
+        return lines[0] if lines else "no reason given"
+    return " | ".join(line[:200] for line in found[-3:])
 
 
 def _key(name: str) -> str:

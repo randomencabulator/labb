@@ -1174,6 +1174,8 @@ fieldset.field { gap: 8px; }
 .app-sessions { margin-left: auto; min-width: 0; max-width: 60%; flex: 0 1 auto; overflow: hidden; text-overflow: ellipsis; font: inherit; font-size: 12.5px; color: var(--text); background: var(--bg); border: 1px solid var(--border); border-radius: 4px; padding: 3px 6px; }
 .app-chat-head .icon-button { flex-shrink: 0; width: 28px; height: 28px; border: 1px solid var(--border); border-radius: 4px; }
 .app-chat-head .icon-button svg { width: 14px; height: 14px; }
+.app-chat-head .icon-button.on { background: var(--accent-fill); }
+.app-tester-live { flex: 0 1 auto; max-height: 55%; overflow: auto; padding: 6px 10px; border-bottom: 1px solid var(--border); }
 .try-chat .log-wrap { background: var(--bg); }
 .try-chat #log .inner { padding: 16px 14px; }
 .try-chat .empty { margin-top: 32px; }

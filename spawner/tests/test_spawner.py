@@ -960,3 +960,15 @@ def test_the_system_report_has_labbs_services_and_apps_added_up(http, docker, mo
     assert found["apps"]["running"] == 1 and top["id"] == app["id"] and top["name"] == "Shop" and top["owner"] == "u1"
     assert top["memory"] == found["apps"]["memory"] == 30_000_000 * top["containers"]
     assert TestClient(spawner.app).get("/system").status_code == 401
+
+
+def test_where_an_apps_api_answers_for_the_app_tester(monkeypatch):
+    monkeypatch.setattr(spawner, "NETWORK", "labb-apps")
+    assert spawner.api_upstream("0123456789ab", 9100) == f"http://labb-app-0123456789ab-api:{spawner.APP_PORT}"
+    monkeypatch.setattr(spawner, "NETWORK", "")
+    monkeypatch.setattr(spawner, "PUBLISH", True)
+    assert spawner.api_upstream("0123456789ab", 9100) == f"http://{spawner.UPSTREAM_HOST}:{9100 + spawner.API_OFFSET}"
+    # Neither on the apps' network nor published: there's nowhere to reach it
+    monkeypatch.setattr(spawner, "PUBLISH", False)
+    assert spawner.api_upstream("0123456789ab", 9100) == ""
+    assert spawner.api_upstream("0123456789ab", 0) == ""

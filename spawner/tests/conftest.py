@@ -72,6 +72,9 @@ class FakeContainers:
         if "labb.app.artifact-build" in (labels or {}):
             return self.build_artifact(image, kwargs, labels)
         port = next(iter(ports.values()))[1] if ports else None
+        if ports and port is None:
+            # Docker picks one
+            port = 40000 + len(self.docker.runs)
         if port in self.docker.busy:
             # Docker makes the container, then fails to publish it
             self.docker.running.append(FakeContainer(self.docker, name, {}))

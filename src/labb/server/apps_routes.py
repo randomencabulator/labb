@@ -12,7 +12,7 @@ from pydantic import BaseModel
 from starlette.background import BackgroundTask
 
 from labb import chats
-from labb.server import app_keys, apps, notes
+from labb.server import app_keys, app_tester, apps, notes
 from labb.server.apps import checked, forward
 from labb.server.auth_routes import current_user
 
@@ -444,4 +444,5 @@ async def remove_app(app_id: str, user: dict = Depends(current_user)):
     await forward("DELETE", f"/apps/{checked(app_id)}", params={"owner": user["id"]})
     app_keys.revoke(app_id)
     notes.store.forget_app(app_id)
+    app_tester.app_deleted(app_id)
     return Response(status_code=204)
