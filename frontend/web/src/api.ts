@@ -1501,6 +1501,8 @@ export type RunSetup = {
   dockerfile: string | null;
   suggested: "static" | "node" | "python";
   start: string;
+  // A website that's built first (a Next.js export, Vite): its build command
+  build: string;
   folders: string[];
   kinds: { name: "static" | "node" | "python"; description: string }[];
 };

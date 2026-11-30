@@ -135,6 +135,7 @@ export function RunSetup({ appId, onBuilt }: { appId: string; onBuilt: (app: App
         setKind(found.suggested);
         setFolder(found.folders[0] ?? ".");
         setStart(found.start);
+        setBuild(found.build);
       },
       e => setError((e as Error).message),
     );
@@ -176,11 +177,15 @@ export function RunSetup({ appId, onBuilt }: { appId: string; onBuilt: (app: App
       </div>
       {kind === "static" ? (
         <div className="app-new-row">
+          <input value={build} onChange={e => setBuild(e.target.value)} placeholder="Build command (optional), e.g. npm run build"
+            aria-label="Build command" title="For a site that's built to files first (a Next.js export, Vite): Node runs it, then its folder is served"
+            disabled={busy} />
           <label className="field-inline">
-            Its files are in
-            <select value={folder} onChange={e => setFolder(e.target.value)} disabled={busy}>
+            {build.trim() ? "It builds to" : "Its files are in"}
+            <input list="run-folders" value={folder} onChange={e => setFolder(e.target.value)} aria-label="Folder" size={14} disabled={busy} />
+            <datalist id="run-folders">
               {setup.folders.map(f => <option key={f} value={f}>{f === "." ? "the top folder" : `${f}/`}</option>)}
-            </select>
+            </datalist>
           </label>
           <label className="field-inline">
             <input type="checkbox" checked={spa} onChange={e => setSpa(e.target.checked)} disabled={busy} />

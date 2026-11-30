@@ -170,6 +170,11 @@ class FakeSpawner:
             return httpx.Response(201, json={"id": APP, "name": kwargs["params"]["name"], "own_build": True}, request=request)
         if path == f"/apps/{APP}/files" and method == "GET":
             return httpx.Response(200, json=[{"path": p, "size": len(d)} for p, d in self.files.items()], request=request)
+        if path.startswith(f"/apps/{APP}/files/") and method == "GET":
+            found = self.files.get(path.split("/files/", 1)[1])
+            if found is None:
+                raise ValueError("No such file")
+            return httpx.Response(200, json={"content": found.decode()}, request=request)
         if path.startswith(f"/apps/{APP}/files/") and method == "PUT":
             self.files[path.split("/files/", 1)[1]] = kwargs["json"]["content"].encode()
             return httpx.Response(200, json={}, request=request)
@@ -353,8 +358,24 @@ def test_an_app_without_a_dockerfile_is_set_up_as_picked_and_labbs_files_stay_ou
     # labb's own files are never a change, and never pushed
     unpushed = client.get(f"/apps/{APP}/github").json()["unpushed"]
     assert not any(p.startswith(".labb/") for kind in unpushed.values() for p in kind)
+    # The project's own .labb/ files (its notes, its settings) are the repository's, and go like any other
+    spawner.files[".labb/notes.md"] = b"How the site is built"
     made = client.post(f"/apps/{APP}/github/pull-request", json={"title": "Site"}).json()
-    assert not any(p.startswith(".labb/") for p in github.files_at(github.refs[made["branch"]]))
+    pushed = github.files_at(github.refs[made["branch"]])
+    assert ".labb/Dockerfile" not in pushed and ".labb/Caddyfile" not in pushed and pushed[".labb/notes.md"] == b"How the site is built"
+
+
+def test_a_site_that_builds_to_files_is_built_then_served(person, github, spawner):
+    user, client = person
+    imported(client)
+    del spawner.files["Dockerfile"]
+    spawner.files["package.json"] = b'{"scripts": {"build": "next build"}}'
+    spawner.files["next.config.ts"] = b"export default { output: 'export' }"
+    setup = client.get(f"/apps/{APP}/run-setup").json()
+    assert setup["suggested"] == "static" and setup["build"] == "npm run build" and setup["folders"][0] == "out"
+    files = github_apps.dockerfile_for("static", "out", spa=False, build="npm run build")
+    assert "FROM node:24-alpine AS build" in files[".labb/Dockerfile"] and "RUN npm run build" in files[".labb/Dockerfile"]
+    assert "COPY --from=build /app/out /srv" in files[".labb/Dockerfile"]
 
 
 def test_node_and_python_set_ups_run_their_start_command():

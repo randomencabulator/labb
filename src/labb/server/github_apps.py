@@ -45,13 +45,14 @@ BRANCH = re.compile(r"^[A-Za-z0-9._/-]{1,200}$")
 MAX_CHANGED = 300
 MAX_TITLE = 200
 MAX_BODY = 20_000
-# labb's own files in an imported app (its .labb/Dockerfile, say): how labb runs it, never pushed, never
-# counted as a change, and never taken as a removal of the repository's own .labb/ files
-OWN = ".labb/"
+# labb's own files in an imported app: how labb runs it (written by run setup), never pushed, never
+# counted as a change, and never taken as a removal. Only these: the rest of .labb/ is the project's own
+# (labb's per-project notes and settings), which a repository may keep and change like any file
+OWN = (".labb/Dockerfile", ".labb/Caddyfile")
 
 
 def _ours(path: str) -> bool:
-    return path.startswith(OWN)
+    return path in OWN
 
 with lock, conn:
     conn.execute("CREATE TABLE IF NOT EXISTS github_tokens (user_id TEXT PRIMARY KEY, token TEXT NOT NULL, "
@@ -452,14 +453,19 @@ def caddyfile(spa: bool) -> str:
 
 
 def dockerfile_for(kind: str, folder: str = ".", spa: bool = False, start: str = "", build: str = "") -> dict[str, str]:
-    """labb's files to run an imported app of this kind: path: content"""
-    head = "# labb's own (.labb/ is never in its pull requests): how labb runs this repository\n"
+    """labb's files to run an imported app of this kind: path: content. A static website with a build
+    command is built by Node first (a Next.js export, Vite), and its output folder served."""
+    head = "# labb's own (never in its pull requests): how labb runs this repository\n"
     if kind == "static":
         source = "." if folder in ("", ".") else folder
+        built = (f"FROM node:24-alpine AS build\nWORKDIR /app\nCOPY . .\n"
+                 "RUN npm ci --no-audit --no-fund || npm install --no-audit --no-fund\n"
+                 f"RUN {build}\n\n") if build else ""
+        copy = f"COPY --from=build /app/{source} /srv\n" if build else f"COPY {source} /srv\n"
         return {
-            ".labb/Dockerfile": head + f"FROM {CADDY}\n"
+            ".labb/Dockerfile": head + built + f"FROM {CADDY}\n"
             "RUN cp /usr/bin/caddy /usr/bin/caddy.plain && mv /usr/bin/caddy.plain /usr/bin/caddy\n"
-            f"COPY {source} /srv\nCOPY .labb/Caddyfile /etc/caddy/Caddyfile\n"
+            + copy + "COPY .labb/Caddyfile /etc/caddy/Caddyfile\n"
             "ENV XDG_CONFIG_HOME=/tmp/config XDG_DATA_HOME=/tmp/data\nEXPOSE 8080\n"
             'CMD ["caddy", "run", "--config", "/etc/caddy/Caddyfile", "--adapter", "caddyfile"]\n',
             ".labb/Caddyfile": caddyfile(spa),
@@ -488,14 +494,36 @@ def run_setup(app_id: str, user_id: str) -> dict:
     folders = sorted({p.rsplit("/", 1)[0] if "/" in p else "." for p in paths
                       if p.rsplit("/", 1)[-1] == "index.html" and not _ours(p) and "node_modules/" not in p},
                      key=lambda f: (f != ".", f.count("/"), f))[:20]
+    build, output = "", None
     if "package.json" in present:
         suggested, start = "node", "npm start"
+        # A site that builds to files: a Next.js static export (out/), or Vite (dist/)
+        output = _static_output(app_id, user_id, present)
+        if output:
+            suggested, start, build = "static", "", "npm run build"
+            folders = [output] + [f for f in folders if f != output]
     elif {"requirements.txt", "pyproject.toml"} & present:
         suggested, start = "python", ""
     else:
         suggested, start = "static", ""
-    return {"dockerfile": dockerfile, "suggested": suggested, "start": start, "folders": folders or ["."],
+    return {"dockerfile": dockerfile, "suggested": suggested, "start": start, "build": build, "folders": folders or ["."],
             "kinds": [{"name": k, "description": v} for k, v in KINDS.items()]}
+
+
+def _static_output(app_id: str, user_id: str, present: set[str]) -> str | None:
+    """Where a Node project that builds to plain files writes them, if it's one: out/ for a Next.js
+    static export, dist/ for Vite"""
+    def text(path: str) -> str:
+        try:
+            return app_tools.call("GET", f"/apps/{app_id}/files/{path}", user_id).json().get("content") or ""
+        except ValueError:
+            return ""
+    for name in ("next.config.ts", "next.config.mjs", "next.config.js"):
+        if name in present and re.search(r"output\s*:\s*['\"]export['\"]", text(name)):
+            return "out"
+    if {"vite.config.ts", "vite.config.js", "vite.config.mjs"} & present:
+        return "dist"
+    return None
 
 
 def write_run_setup(app_id: str, user_id: str, kind: str, folder: str = ".", spa: bool = False, start: str = "",
