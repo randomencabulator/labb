@@ -484,6 +484,12 @@ const STEP_PATHS: Record<string, React.ReactNode> = {
   skill: <path d="M3.5 2.5h6l3 3v8h-9zM9.5 2.5v3h3M6 9.5l1.5 1.5L10.5 8" />,
   tool: <path d="M10.5 2a3.25 3.25 0 0 0-3 4.5L2.25 11.75l2 2L9.5 8.5a3.25 3.25 0 0 0 4.5-3l-2 1.25-1.75-1-.25-2z" />,
   action: <path d="M9.25 1.5 3.5 9h4.25l-1 5.5L12.5 7H8.25z" />,
+  app: (
+    <>
+      <rect x="2" y="3" width="12" height="10" rx="1.5" />
+      <path d="M2 6h12M5 9.5h3" />
+    </>
+  ),
   python: <path d="M5.5 4.5 2 8l3.5 3.5M10.5 4.5 14 8l-3.5 3.5M9 3 7 13" />,
   condition: <path d="M2 8h3.5M5.5 8 9 4h5M5.5 8 9 12h5M12 2l2 2-2 2M12 10l2 2-2 2" />,
   foreach: <path d="M2.75 7.5a5 5 0 0 1 9-3M13.25 8.5a5 5 0 0 1-9 3M11.75 1.75v2.75H9M4.25 14.25V11.5H7" />,

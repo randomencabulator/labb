@@ -40,6 +40,8 @@ SCOPES = {
     "documents": "Search your documents (POST /app-api/documents/search)",
     "memories": "Read your memories (GET /app-api/memories, POST /app-api/memories/recall)",
     "remember": "Save memories (POST /app-api/memories)",
+    "workflows": "Run its workflows and read their runs (GET /app-api/workflows, POST /app-api/workflows/{id}/runs, "
+                 "GET /app-api/runs/{id})",
 }
 # labb's address as the apps see it, on their network
 LABB_URL = os.getenv("APPS_LABB_URL", "http://labb-web:8000").rstrip("/")

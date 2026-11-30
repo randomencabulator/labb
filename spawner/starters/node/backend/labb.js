@@ -10,6 +10,9 @@
 //   await labb.searchDocuments("invoice from March");
 //   await labb.recall("favourite food"); await labb.remember("Likes pears");
 //   await labb.agents(); await labb.askAgent(agentId, "What's new?");
+//   await labb.workflows();                                // this app's workflows, with their inputs
+//   const run = await labb.runWorkflow(workflowId, { title: "Milk" }, { wait: 60 }); // { status, result, steps, ... }
+//   await labb.workflowRun(run.id);                        // how it's going, later
 
 const URL = (process.env.LABB_URL || "").replace(/\/+$/, "");
 const KEY = process.env.LABB_API_KEY || "";
@@ -52,4 +55,10 @@ module.exports = {
   memories: () => call("GET", "/app-api/memories"),
   recall: (query, k = 5) => call("POST", "/app-api/memories/recall", { query, k }),
   remember: text => call("POST", "/app-api/memories", { text }),
+  /** This app's workflows (made on its page or by its chat): id, name, published, inputs */
+  workflows: () => call("GET", "/app-api/workflows"),
+  /** Run a published workflow of this app's; with wait (up to 120 seconds), once it ends: { id, status, result, error, steps } */
+  runWorkflow: (workflowId, inputs = {}, { wait = 0 } = {}) =>
+    call("POST", `/app-api/workflows/${encodeURIComponent(workflowId)}/runs`, { inputs, wait }),
+  workflowRun: runId => call("GET", `/app-api/runs/${encodeURIComponent(runId)}`),
 };

@@ -52,6 +52,7 @@ import {
 import { moment } from "../format";
 import { Link, navigate, pathOf } from "../router";
 import { AppChat } from "./AppChat";
+import { AppWorkflows } from "./AppWorkflows";
 import {
   ChatsIcon,
   ChevronDownIcon,
@@ -66,6 +67,7 @@ import {
   MoreIcon,
   PlayIcon,
   RegenerateIcon,
+  StepIcon,
   StopIcon,
   TerminalIcon,
   TrashIcon,
@@ -1070,12 +1072,13 @@ function DatabasePanel({ app, onChanged }: { app: App; onChanged: (app: App) => 
   );
 }
 
-type Panel = "files" | "history" | "database" | "build" | "logs" | "settings";
+type Panel = "files" | "history" | "database" | "workflows" | "build" | "logs" | "settings";
 
 const PANELS: { id: Panel; label: string; icon: ReactNode }[] = [
   { id: "files", label: "Files", icon: <FileIcon /> },
   { id: "history", label: "History", icon: <ClockIcon /> },
   { id: "database", label: "Database", icon: <DatabaseIcon /> },
+  { id: "workflows", label: "Workflows", icon: <StepIcon type="condition" size={13} /> },
   { id: "build", label: "Build", icon: <HammerIcon /> },
   { id: "logs", label: "Logs", icon: <TerminalIcon /> },
   { id: "settings", label: "Settings", icon: <GearIcon /> },
@@ -1484,7 +1487,7 @@ export function AppView({ id }: { id: string }) {
                   onEnd={() => setPanelHeight(h => (store("appPanelHeight", h), h))}
                 />
               )}
-              <div className="app-tabs" role="tablist" aria-label="The app's files, history, builds, logs and settings">
+              <div className="app-tabs" role="tablist" aria-label="The app's files, history, database, workflows, builds, logs and settings">
                 {PANELS.map(p => (
                   <button
                     key={p.id}
@@ -1516,6 +1519,7 @@ export function AppView({ id }: { id: string }) {
                   {panel === "files" && <Files app={app} onChanged={path => !path.startsWith("frontend/") && setUnbuilt(true)} />}
                   {panel === "build" && <BuildOutput build={build} building={building} page={page} />}
                   {panel === "logs" && <Logs id={id} />}
+                  {panel === "workflows" && <AppWorkflows appId={id} />}
                   {panel === "history" && <History app={app} onRestored={() => setUnbuilt(true)} />}
                   {panel === "database" && (
                     <DatabasePanel

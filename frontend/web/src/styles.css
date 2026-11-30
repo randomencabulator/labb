@@ -2090,3 +2090,12 @@ body.resizing-x iframe, body.resizing-y iframe { pointer-events: none; }
 /* Settings → Models → Search (components/Models.tsx) */
 .embedding-options { margin: 0 0 10px; padding-left: 18px; }
 .embedding-options li { margin: 2px 0; }
+
+/* An app's workflows (AppWorkflows.tsx): the list, and Studio's builder in the panel */
+.app-workflows { padding: 8px 12px; overflow: auto; min-height: 0; }
+.app-workflow-open { display: flex; flex-direction: column; flex: 1; min-height: 0; }
+.app-workflow-open > .builder { flex: 1; min-height: 0; height: auto; }
+.app-workflow-bar { display: flex; align-items: center; gap: 10px; padding: 4px 0; }
+.app-workflow-open > .app-workflow-bar { padding: 4px 12px; border-bottom: 1px solid var(--border); }
+.app-workflow-list { list-style: none; margin: 8px 0 0; padding: 0; display: grid; gap: 6px; }
+.app-workflow-row { display: flex; align-items: center; gap: 10px; width: 100%; text-align: left; padding: 8px 10px; }

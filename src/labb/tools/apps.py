@@ -65,7 +65,7 @@ PROMPT = (
     "can't be edited: write the next one. Write SQL both take: TEXT ids made by the server, BOOLEAN, TIMESTAMP. "
     "`db_schema` shows the Postgres database's tables and migrations, `db_query` runs a read-only query on it.\n"
     "An app the user let use labb (list_app_files says so) can ask labb's models, run the user's agents, search their "
-    "documents and use their memories, from its server, with labb.py (Python) or labb.js (Node): `add_labb_helper` puts "
+    "documents, use their memories and run the app's workflows, from its server, with labb.py (Python) or labb.js (Node): `add_labb_helper` puts "
     "one in the app's backend/ if it hasn't got it; e.g. `labb.ask(\"...\")` gives {\"text\", \"conversation\"}. Never from "
     "the app's pages or JavaScript in the browser: LABB_API_KEY is the app's secret, so pages ask the app's own server.\n"
     "An app whose database API is on (db_schema says) can also use its tables straight from its page, with no server "

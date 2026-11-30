@@ -44,7 +44,7 @@ from labb import skills
 from labb.server import agents
 from labb.server import agents_routes
 from labb.server import defaults, defaults_routes
-from labb.server import app_keys, app_tester, app_tools, apps_routes, artifact_tools, artifacts_routes
+from labb.server import app_keys, app_tester, app_tools, app_workflows, apps_routes, artifact_tools, artifacts_routes
 from labb.server import auth_routes
 from labb.server import browser_routes, browser_sites
 from labb.server import connections
@@ -80,6 +80,8 @@ from labb.server import usage_routes
 from labb import usage
 from labb import tools as server_toolsets
 from labb.tools import ToolRules
+from labb.tools import app_workflows as app_workflows_toolset
+from labb.server.studio import mcp_server as workflow_mcp
 from labb.tools import browser as browser_tool
 from labb.tools import delegate as delegate_tool
 from labb.tools import pcs as pcs_tool
@@ -210,9 +212,11 @@ app.include_router(engines_routes.router)
 app.include_router(browser_routes.router)
 app.include_router(pcs_routes.router)
 app.include_router(notes_routes.router)
+app.include_router(app_workflows.page)
 app.include_router(apps_routes.router)
 app.include_router(app_tester.router)
 app.include_router(app_keys.router)
+app.include_router(app_workflows.app_api)
 
 # The providers and default model the admins set (Settings → Models), and who may use which
 providers.apply()
@@ -281,6 +285,8 @@ documents.on_added.append(studio_triggers.document_added)
 delegate_tool.ask = studio_team.ask
 delegate_tool.act = studio_team.act
 pcs_tool.backend = pc_team.Backend()
+# The app chat's workflow tools, from the workflow MCP server (studio/mcp_server.py)
+server_toolsets.register(app_workflows_toolset, workflow_mcp.toolset_tools())
 server_toolsets.parallel_limit = lambda: limits.get("tool_parallel")
 # An engine's Python only ever runs in the sandbox here, and its action tools as whoever is chatting
 custom_tools.sandbox = studio_sandbox.run

@@ -10,6 +10,9 @@ server, which asks labb.
     labb.search_documents("invoice from March")          # the owner's documents
     labb.recall("favourite food"); labb.remember("Likes pears")
     labb.agents(); labb.ask_agent(agent_id, "What's new?")
+    labb.workflows()                                     # this app's workflows, with their inputs
+    run = labb.run_workflow(workflow_id, {"title": "Milk"}, wait=60)   # {"status", "result", "steps", ...}
+    labb.workflow_run(run["id"])                         # how it's going, later
 """
 
 import json
@@ -79,3 +82,18 @@ def recall(query: str, k: int = 5) -> list[dict]:
 
 def remember(text: str) -> dict:
     return call("POST", "/app-api/memories", {"text": text})
+
+
+def workflows() -> list[dict]:
+    """This app's workflows (made on its page or by its chat): id, name, published, inputs"""
+    return call("GET", "/app-api/workflows")
+
+
+def run_workflow(workflow_id: str, inputs: dict | None = None, wait: int = 0) -> dict:
+    """Run a published workflow of this app's with these inputs. With `wait` (up to 120 seconds) it
+    answers once the run ends: {"id", "status", "result", "error", "steps"}; else at once, to ask later"""
+    return call("POST", f"/app-api/workflows/{workflow_id}/runs", {"inputs": inputs or {}, "wait": wait})
+
+
+def workflow_run(run_id: str) -> dict:
+    return call("GET", f"/app-api/runs/{run_id}")

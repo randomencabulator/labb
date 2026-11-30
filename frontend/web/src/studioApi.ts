@@ -62,6 +62,9 @@ export type WorkflowSummary = {
   steps: number;
 };
 
+/** One of an app's workflows, as its page lists them: how many problems its draft has */
+export type AppWorkflow = WorkflowSummary & { app_id: string; problems: number };
+
 export type Workflow = Omit<WorkflowSummary, "steps"> & {
   draft: Definition;
   problems: Problem[];
@@ -175,6 +178,9 @@ export const studio = {
       { description, tz: Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC" }),
 
   workflows: () => get<WorkflowSummary[]>("/studio/workflows"),
+  /** An app's workflows (its App request steps call it, and its server can run them) */
+  appWorkflows: (appId: string) => get<AppWorkflow[]>(`/apps/${appId}/workflows`),
+  newAppWorkflow: (appId: string, name: string) => send<AppWorkflow>(`/apps/${appId}/workflows`, "POST", { name }),
   workflow: (id: string) => get<Workflow>(`/studio/workflows/${id}`),
   create: (fields: { name?: string; emoji?: string; description?: string; draft?: Definition; template?: string }) =>
     send<Workflow>("/studio/workflows", "POST", fields),

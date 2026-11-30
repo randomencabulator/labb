@@ -155,7 +155,7 @@ def _full(workflow: dict, user_id: str) -> dict:
             when = tasks.describe(schedule)
         except Exception:
             when = None
-    return {**workflow, "problems": nodes.check(workflow["draft"], engine.lookups(user_id)),
+    return {**workflow, "problems": nodes.check(workflow["draft"], engine.lookups(user_id, workflow)),
             "versions": store.list_versions(workflow["id"]), "schedule_text": when, "tz": tz}
 
 
@@ -341,7 +341,7 @@ def publish(workflow_id: str, user: dict = Depends(current_user)):
     """Make the draft the version that schedules, webhooks, events and the terminal run"""
 
     workflow = _mine(workflow_id, user)
-    problems = nodes.check(workflow["draft"], engine.lookups(user["id"]))
+    problems = nodes.check(workflow["draft"], engine.lookups(user["id"], workflow))
     if problems:
         raise HTTPException(400, f"Fix this first: {problems[0]['message']}")
     try:

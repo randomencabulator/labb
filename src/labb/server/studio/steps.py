@@ -65,6 +65,8 @@ class Step:
     workflow: str
     key: str
     stop: threading.Event
+    # The app the workflow belongs to, if any: App request steps call it
+    app_id: str | None = None
 
 
 def chat_model(spec: str | None):
@@ -223,6 +225,28 @@ def action_step(config: dict, context: dict, step: Step) -> Result:
     prompt_config = actions.render_prompt_config(action, args)
     fields = prompt_config["fields"] if prompt_config["format"] == "json" else None
     return ask_model(prompt_config["prompt"], step, system=prompt_config["system"], model=prompt_config["model"], fields=fields)
+
+
+def app_step(config: dict, context: dict, step: Step) -> Result:
+    from labb.server import app_workflows
+
+    if not step.app_id:
+        raise StepError("App request steps are for an app's workflows: make it from the app's page (Workflows)")
+    method = config.get("method") or "POST"
+    path = render_text(config.get("path") or "", context).strip()
+    body = render(config["body"], context) if not _blank_body(config.get("body")) else None
+    timeout = max(1, min(int(_number(config.get("timeout")) or 60), 300))
+    _check_stop(step)
+    try:
+        output = app_workflows.request(step.app_id, step.user_id, method, path, body, timeout,
+                                       headers={"X-Labb-Run": step.run_id, "X-Labb-Step": step.key})
+    except ValueError as e:
+        raise StepError(str(e)) from e
+    return Result(output, input={"method": method, "path": path, "body": body})
+
+
+def _blank_body(value) -> bool:
+    return value is None or (isinstance(value, str) and not value.strip())
 
 
 def _plain(value):
@@ -555,7 +579,7 @@ def trigger_step(config: dict, context: dict, step: Step) -> Result:
 
 RUNNERS = {
     "trigger": trigger_step, "agent": agent_step, "prompt": prompt_step, "skill": skill_step, "tool": tool_step,
-    "action": action_step, "python": python_step, "condition": condition_step, "foreach": foreach_step,
+    "action": action_step, "app": app_step, "python": python_step, "condition": condition_step, "foreach": foreach_step,
     "merge": merge_step, "approval": approval_step, "wait": wait_step, "transform": transform_step,
     "chat": chat_step, "document": document_step, "page": page_step, "respond": respond_step,
     "transcribe": transcribe_step, "speak": speak_step,

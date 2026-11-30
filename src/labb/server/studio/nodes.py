@@ -32,7 +32,10 @@ OPERATORS = {
     "greater": "is more than", "less": "is less than",
 }
 # What a for-each can do for each item
-LOOP_STEPS = ("agent", "prompt", "skill", "tool", "action", "python", "transcribe", "speak")
+LOOP_STEPS = ("agent", "prompt", "skill", "tool", "action", "app", "python", "transcribe", "speak")
+# What an App request step sends: to the app's own server, so only its /api/… addresses
+APP_METHODS = ("GET", "POST", "PUT", "PATCH", "DELETE")
+APP_PATH = re.compile(r"^/api(/[^\s]*)?$")
 # The tools a tool step may call (the web chat's; no files or shell on the server)
 TOOLS = ("web_search", "fetch_page", "search_documents", "save_document", "remember", "forget")
 
@@ -116,6 +119,19 @@ CATALOG: dict[str, dict] = {
             field("args", "Inputs", "args", help=TEMPLATE_HELP),
         ],
     },
+    "app": {
+        "label": "App request", "category": "tools", "icon": "app",
+        "description": "Call the app this workflow belongs to: a request to its server's /api/… (only in an app's "
+                       "workflows). The output is what the app answers, as JSON when it answers JSON.",
+        "fields": [
+            field("method", "Method", "select", default="POST", options=[[m, m] for m in APP_METHODS]),
+            field("path", "Address", "template", required=True, default="/api/",
+                  help="Its server's address, starting /api/, e.g. /api/items/{{trigger.id}}. " + TEMPLATE_HELP),
+            field("body", "Body", "template", rows=5,
+                  help="Sent as JSON (a setting that's one {{reference}} keeps its type); empty sends none. " + TEMPLATE_HELP),
+            field("timeout", "Time limit (seconds)", "number", default=60, min=1, max=300),
+        ],
+    },
     "python": {
         "label": "Python", "category": "tools", "icon": "code",
         "description": "Run Python in the sandbox (no network, limited time and memory). `inputs` has the run so far; set `result`.",
@@ -147,7 +163,7 @@ CATALOG: dict[str, dict] = {
                   help="A list: {{step}} with a list, or text with one item per line."),
             field("step_type", "For each item", "select", default="prompt",
                   options=[["agent", "Agent"], ["prompt", "Prompt"], ["skill", "Skill"], ["tool", "Tool"],
-                           ["action", "Action"], ["python", "Python"], ["transcribe", "Transcribe"], ["speak", "Speak"]]),
+                           ["action", "Action"], ["app", "App request"], ["python", "Python"], ["transcribe", "Transcribe"], ["speak", "Speak"]]),
             field("step", "Step", "loop_step"),
             field("parallel", "Several at once", "boolean", default=False),
             field("max", "At most", "number", default=20, min=1, max=50),
@@ -405,11 +421,17 @@ def _check_config(node: dict, say, lookups: "Lookups | None"):
             for rule in config.get("rules") or []:
                 if rule.get("op") not in OPERATORS:
                     say(nid, f"There's no rule '{rule.get('op')}'")
+    elif kind == "app":
+        path = config.get("path")
+        if isinstance(path, str) and path.strip() and "{{" not in path and not APP_PATH.match(path.strip()):
+            say(nid, "App request: the address is the app's server's, starting /api/")
+        if config.get("method", "POST") not in APP_METHODS:
+            say(nid, f"App request: the method is one of {', '.join(APP_METHODS)}")
     elif kind == "tool" and config.get("tool") and config["tool"] not in TOOLS:
         say(nid, f"There's no tool called {config['tool']} for workflows")
     elif kind == "foreach":
         if config.get("step_type", "prompt") not in LOOP_STEPS:
-            say(nid, "A for-each runs an agent, prompt, skill, tool, action, Python, Transcribe or Speak")
+            say(nid, "A for-each runs an agent, prompt, skill, tool, action, App request, Python, Transcribe or Speak")
         else:
             inner = {"id": nid, "type": config.get("step_type", "prompt"), "config": config.get("step") or {}}
             _check_config(inner, say, lookups)
@@ -420,8 +442,11 @@ def _check_config(node: dict, say, lookups: "Lookups | None"):
 class Lookups:
     """What a check looks up: the agents, skills, actions and models a user can use"""
 
-    def __init__(self, agents=None, skills=None, actions=None, models=None, sandbox: bool = True, speech: dict | None = None):
+    def __init__(self, agents=None, skills=None, actions=None, models=None, sandbox: bool = True, speech: dict | None = None,
+                 app: bool | None = None):
         self.agents, self.skills, self.actions, self.models, self.sandbox = agents, skills, actions, models, sandbox
+        # Whether the workflow belongs to an app (App request steps need one); None doesn't check
+        self.app = app
         # What speech.available() says: {"listen": bool, "speak": bool}; None doesn't check
         self.speech = speech
 
@@ -437,6 +462,8 @@ class Lookups:
             say(nid, "Transcribe steps need a model that listens: an admin picks one in Settings → Models → Speech")
         if kind == "speak" and self.speech is not None and not self.speech.get("speak"):
             say(nid, "Speak steps need a model that speaks: an admin picks one in Settings → Models → Speech")
+        if kind == "app" and self.app is False:
+            say(nid, "App request steps are for an app's workflows: make it from the app's page (Workflows)")
         if kind == "python" and not self.sandbox:
             say(nid, "Python steps need the sandbox, which this server doesn't have (SANDBOX_URL)")
         model = config.get("model")

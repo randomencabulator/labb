@@ -76,8 +76,9 @@ def coerce_inputs(definition: dict, given: dict) -> dict:
     return values
 
 
-def lookups(user_id: str) -> nodes.Lookups:
-    """What this user's steps can use: their agents, skills and actions"""
+def lookups(user_id: str, workflow: dict | None = None) -> nodes.Lookups:
+    """What this user's steps can use: their agents, skills and actions; with the workflow, also
+    whether it belongs to an app (for App request steps)"""
 
     from labb import skills
     from labb.server import agents
@@ -90,6 +91,7 @@ def lookups(user_id: str) -> nodes.Lookups:
         actions={a["id"] for a in store.list_actions(user_id)},
         sandbox=sandbox.available(),
         speech=speech.available(),
+        app=bool(workflow.get("app_id")) if workflow is not None else None,
     )
 
 
@@ -106,7 +108,7 @@ def start(workflow: dict, user_id: str, *, trigger: str, inputs: dict | None = N
     """Queue a run of a workflow for `user_id`; returns its id. Raises RunError."""
 
     definition, version = definition_for(workflow, draft)
-    problems = nodes.check(definition, lookups(user_id))
+    problems = nodes.check(definition, lookups(user_id, workflow))
     if problems:
         raise RunError(f"{workflow['name']} can't run yet: {problems[0]['message']}")
     if store.active_runs(user_id) >= (most := limits.get("workflow_active")):
@@ -208,7 +210,7 @@ def execute(run_id: str) -> dict | None:
     def run_node(nid: str, context: dict, attempt_from: int):
         node = by_id[nid]
         retries = max(0, min(int(node.get("retries") or 0), limits.get("workflow_retries")))
-        step = Step(run_id, run["user_id"], name, node["key"], stop)
+        step = Step(run_id, run["user_id"], name, node["key"], stop, workflow.get("app_id") if workflow else None)
         for attempt in range(attempt_from, retries + 1):
             try:
                 return steps.run(node, context, step), attempt
