@@ -157,7 +157,9 @@ class FakeSpawner:
     def __init__(self):
         self.files: dict[str, bytes] = {}
 
-    def unpack(self, data: bytes):
+    def unpack(self, given):
+        # labb streams it from a file
+        data = given.read() if hasattr(given, "read") else given
         with tarfile.open(fileobj=io.BytesIO(data), mode="r:gz") as archive:
             self.files = {m.name.split("/", 1)[1]: archive.extractfile(m).read() for m in archive if m.isfile()}
 
@@ -166,13 +168,6 @@ class FakeSpawner:
         if path == "/apps/import":
             self.unpack(kwargs["content"])
             return httpx.Response(201, json={"id": APP, "name": kwargs["params"]["name"], "own_build": True}, request=request)
-        if path.endswith("/source/download"):
-            out = io.BytesIO()
-            with zipfile.ZipFile(out, "w") as archive:
-                archive.writestr("app/.git/HEAD", "ref: refs/heads/master\n")
-                for name, data in self.files.items():
-                    archive.writestr(f"app/{name}", data)
-            return httpx.Response(200, content=out.getvalue(), request=request)
         if path == f"/apps/{APP}/files" and method == "GET":
             return httpx.Response(200, json=[{"path": p, "size": len(d)} for p, d in self.files.items()], request=request)
         if path.startswith(f"/apps/{APP}/files/") and method == "PUT":
@@ -182,6 +177,12 @@ class FakeSpawner:
             self.unpack(kwargs["content"])
             return httpx.Response(200, json={"files": len(self.files)}, request=request)
         raise AssertionError(f"not faked: {method} {path}")
+
+    def download(self, app_id, user_id, target):
+        """The app's files as the spawner zips them (history=false), written to the file labb gives"""
+        with zipfile.ZipFile(target, "w") as archive:
+            for name, data in self.files.items():
+                archive.writestr(f"app/{name}", data)
 
 
 @pytest.fixture
@@ -195,6 +196,7 @@ def github(monkeypatch):
 def spawner(monkeypatch):
     fake = FakeSpawner()
     monkeypatch.setattr(app_tools, "call", fake.call)
+    monkeypatch.setattr(github_apps, "_spawner_download", fake.download)
     monkeypatch.setattr(app_tools, "owned", lambda app_id, user_id: {"id": app_id, "name": "My Shop"})
     return fake
 

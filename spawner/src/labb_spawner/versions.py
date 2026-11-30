@@ -204,6 +204,15 @@ def restore(app_id: str, version: str) -> str | None:
     return save(app_id, f"Back to {version[:8]} ({message})")
 
 
+def pack_files(app_id: str, out, name: str):
+    """The app's files as they are now, in a folder `name`, as a zip written to `out` as it's made
+    (one file at a time: an app's files can be far bigger than the spawner's memory)"""
+    root = sources.source(app_id)
+    with zipfile.ZipFile(out, "w", compression=zipfile.ZIP_DEFLATED) as archive:
+        for f in sources.files(app_id):
+            archive.write(root / f["path"], f"{name}/{f['path']}")
+
+
 def pack_source(app_id: str, out, name: str):
     """The app's files as they are now, in a folder `name` with their history as its .git (a
     working copy, not bare: changes not built yet show in `git status`), as a zip written to `out`"""

@@ -8,7 +8,6 @@ no absolute paths, no `..`, no following a symlink out. Files and the folder hav
 """
 
 import html
-import io
 import json
 import os
 import re
@@ -121,7 +120,7 @@ def builds_itself(app_id: str) -> bool:
     return bool(about(app_id).get("own_build"))
 
 
-def _unpack(data: bytes, target: Path, strip_top: bool = True):
+def _unpack(archive_path: Path, target: Path, strip_top: bool = True):
     """A .tar.gz's plain files into `target` (GitHub's archive of a repository has everything in one
     top folder, which `strip_top` leaves out): only files inside it, none of .git, within the source
     limits. One with no Dockerfile is taken too: its chat writes one (NO_DOCKERFILE)"""
@@ -129,7 +128,8 @@ def _unpack(data: bytes, target: Path, strip_top: bool = True):
     # As an admin set them (Settings → Limits), not the built-in defaults
     most_files, most_bytes = limits.get("app_files"), limits.get("app_source_mb")
     try:
-        archive = tarfile.open(fileobj=io.BytesIO(data), mode="r:gz")
+        # Read from the file as it goes: a repository can be far bigger than the spawner's memory
+        archive = tarfile.open(name=str(archive_path), mode="r:gz")
     except (tarfile.TarError, OSError, EOFError):
         raise HTTPException(400, "That isn't a .tar.gz archive")
     with archive:
@@ -156,17 +156,17 @@ def _unpack(data: bytes, target: Path, strip_top: bool = True):
                 path.chmod(0o755)
 
 
-def make_from_archive(app_id: str, data: bytes, strip_top: bool = True):
-    """A new app's folder from a repository's .tar.gz, which its own Dockerfile builds"""
+def make_from_archive(app_id: str, archive_path: Path, strip_top: bool = True):
+    """A new app's folder from a repository's .tar.gz (a file), which its own Dockerfile builds"""
     try:
-        _unpack(data, source(app_id), strip_top)
+        _unpack(archive_path, source(app_id), strip_top)
     except BaseException:
         remove(app_id)
         raise
     (folder(app_id) / ABOUT).write_text(json.dumps({"own_build": True}))
 
 
-def replace_from_archive(app_id: str, data: bytes, strip_top: bool = True):
+def replace_from_archive(app_id: str, archive_path: Path, strip_top: bool = True):
     """An imported app's files, all of them, as the archive has them now (a newer commit of its
     repository); nothing changes if the archive won't do"""
     if not builds_itself(app_id):
@@ -174,7 +174,7 @@ def replace_from_archive(app_id: str, data: bytes, strip_top: bool = True):
     fresh = folder(app_id) / "src.new"
     shutil.rmtree(fresh, ignore_errors=True)
     try:
-        _unpack(data, fresh, strip_top)
+        _unpack(archive_path, fresh, strip_top)
     except BaseException:
         shutil.rmtree(fresh, ignore_errors=True)
         raise

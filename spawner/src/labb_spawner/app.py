@@ -214,7 +214,21 @@ _traffic: dict[str, tuple[int, float]] = {}
 
 
 @asynccontextmanager
+def use_disk_for_temporary_files():
+    """Temporary files (Docker's build contexts, which docker-py makes as one, a source download's copy)
+    on the data volume, not /tmp: compose gives the spawner a small /tmp in memory, and an app's files
+    can be far bigger. Emptied when the spawner starts."""
+    import tempfile
+    folder = sources.DATA / ".tmp"
+    shutil.rmtree(folder, ignore_errors=True)
+    folder.mkdir(parents=True, exist_ok=True)
+    tempfile.tempdir = str(folder)
+
+
 async def lifespan(_):
+    # Downloads an import was receiving when the spawner stopped
+    shutil.rmtree(sources.DATA / ".incoming", ignore_errors=True)
+    use_disk_for_temporary_files()
     threading.Thread(target=watch_loop, daemon=True, name="watch").start()
     yield
 
@@ -911,7 +925,7 @@ def remove_named(*names: str):
             pass
 
 
-def start(owner: str, name: str, starter: str, choices: dict[str, str] | None = None, archive: bytes | None = None,
+def start(owner: str, name: str, starter: str, choices: dict[str, str] | None = None, archive: Path | None = None,
           origin: str = "") -> dict:
     """A new app, from a starter, or imported from `archive` (a repository's .tar.gz, `origin` saying
     where from), which its own Dockerfile builds. An imported one is kept when its first build fails,
@@ -1195,47 +1209,64 @@ def archive_limit() -> int:
     return max(MIN_ARCHIVE, limits.get("app_source_mb"))
 
 
+async def receive_archive(request: Request) -> Path:
+    """The request's body (a repository's .tar.gz) written to a file on the data volume as it comes, not
+    held in memory (nor in /tmp, which may be memory too): a repository can be far bigger than the
+    spawner may use. 413 past the limit. The caller removes the file."""
+    folder = sources.DATA / ".incoming"
+    folder.mkdir(parents=True, exist_ok=True)
+    path, size, most = folder / f"{uuid.uuid4().hex}.tar.gz", 0, archive_limit()
+    try:
+        with open(path, "wb") as out:
+            async for chunk in request.stream():
+                size += len(chunk)
+                if size > most:
+                    raise HTTPException(413, f"The repository's download is more than {most // 1_000_000:,} MB, the most "
+                                             f"this server takes now: Settings → Limits → Source size is "
+                                             f"{limits.get('app_source_mb') // 1_000_000:,} MB")
+                await asyncio.to_thread(out.write, chunk)
+    except BaseException:
+        path.unlink(missing_ok=True)
+        raise
+    return path
+
+
 @app.post("/apps/import", dependencies=[Depends(authorized)], status_code=201)
 async def import_app(request: Request, owner: str, name: str, origin: str = ""):
-    """A new app from a .tar.gz of a repository (the body), built and run by its own Dockerfile. labb
-    fetches the archive (with the person's GitHub token, which never comes here) and sends it."""
+    """A new app from a .tar.gz of a repository (the body), built and run by its own Dockerfile (or labb's
+    .labb/Dockerfile). labb fetches the archive (with the person's GitHub token, which never comes here)
+    and streams it here."""
     name = " ".join(name.split())[:MAX_NAME]
     if not name:
         raise HTTPException(400, "An app needs a name")
-    data = bytearray()
-    async for chunk in request.stream():
-        data += chunk
-        if len(data) > (most := archive_limit()):
-            raise HTTPException(413, f"The repository's download is more than {most // 1_000_000:,} MB, the most this "
-                                     f"server takes now: Settings → Limits → Source size is "
-                                     f"{limits.get('app_source_mb') // 1_000_000:,} MB")
     if len(containers(owner=owner)) >= limits.get("app_count"):
         raise HTTPException(409, f"You have {limits.get('app_count')} apps already; remove one first")
     if limits.get("app_total") and len(containers()) >= limits.get("app_total"):
         raise HTTPException(409, f"This server has its most apps ({limits.get('app_total')}); someone has to remove one first")
-    return await asyncio.to_thread(start, owner, name, sources.DEFAULT_STARTER, None, bytes(data), origin[:200])
+    archive = await receive_archive(request)
+    try:
+        return await asyncio.to_thread(start, owner, name, sources.DEFAULT_STARTER, None, archive, origin[:200])
+    finally:
+        archive.unlink(missing_ok=True)
 
 
 @app.put("/apps/{app_id}/source", dependencies=[Depends(authorized)])
 async def replace_source(app_id: str, request: Request, owner: str, origin: str = ""):
     """An imported app's files replaced by a newer archive of its repository (the body), saved as a
     version; build it to run them"""
-    data = bytearray()
-    async for chunk in request.stream():
-        data += chunk
-        if len(data) > (most := archive_limit()):
-            raise HTTPException(413, f"The repository's download is more than {most // 1_000_000:,} MB, the most this "
-                                     f"server takes now: Settings → Limits → Source size is "
-                                     f"{limits.get('app_source_mb') // 1_000_000:,} MB")
+    with_source(app_id, owner)
+    archive = await receive_archive(request)
 
     def swap():
-        with_source(app_id, owner)
         versions.save(app_id, "Before updating from its repository")
-        sources.replace_from_archive(app_id, bytes(data))
+        sources.replace_from_archive(app_id, archive)
         versions.save(app_id, f"Updated from {origin[:200] or 'its repository'}")
         return {"files": len(sources.files(app_id))}
 
-    return await asyncio.to_thread(swap)
+    try:
+        return await asyncio.to_thread(swap)
+    finally:
+        archive.unlink(missing_ok=True)
 
 
 @app.get("/starters", dependencies=[Depends(authorized)])
@@ -1718,8 +1749,9 @@ def download_data(app_id: str, owner: str):
 
 
 @app.get("/apps/{app_id}/source/download", dependencies=[Depends(authorized)])
-def download_source(app_id: str, owner: str, name: str = "app"):
-    """Its files with their history as a .git, in a folder `name`, as a zip made as it's sent"""
+def download_source(app_id: str, owner: str, name: str = "app", history: bool = True):
+    """Its files with their history as a .git, in a folder `name`, as a zip made as it's sent; without
+    the history (`history=false`) for labb, which only compares the files with GitHub's"""
     with_source(app_id, owner)
     name = "".join(c if (c.isascii() and c.isalnum()) or c in "-_" else "-" for c in name).strip("-") or "app"
     read, write = os.pipe()
@@ -1727,7 +1759,7 @@ def download_source(app_id: str, owner: str, name: str = "app"):
     def pack():
         with os.fdopen(write, "wb") as out:
             try:
-                versions.pack_source(app_id, out, name)
+                versions.pack_source(app_id, out, name) if history else versions.pack_files(app_id, out, name)
             except (OSError, BrokenPipeError):
                 pass
 

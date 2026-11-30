@@ -17,13 +17,15 @@ repository's default branch or the branch the app came from (`writable`).
 """
 
 import hashlib
-import io
 import json
 import re
 import secrets as random
+import tarfile
+import tempfile
 import zipfile
 from base64 import b64encode
 from datetime import datetime, timezone
+from pathlib import Path
 
 import httpx
 from fastapi import APIRouter, Depends, HTTPException
@@ -164,12 +166,19 @@ def blob_sha(data: bytes) -> str:
     return hashlib.sha1(b"blob %d\0" % len(data) + data).hexdigest()
 
 
-def _archive_files(data: bytes) -> dict[str, list]:
-    """What labb takes of a repository's .tar.gz, as the spawner does (plain files, none of .git):
-    path: [blob sha, mode]"""
-    import tarfile
+def _blob_sha_of(given, size: int) -> str:
+    """blob_sha of a file read a piece at a time: an app's files can be far bigger than labb's memory"""
+    digest = hashlib.sha1(b"blob %d\0" % size)
+    while chunk := given.read(1 << 20):
+        digest.update(chunk)
+    return digest.hexdigest()
+
+
+def _archive_files(path: Path) -> dict[str, list]:
+    """What labb takes of a repository's .tar.gz (a file), as the spawner does (plain files, none of
+    .git, none of labb's own .labb/): path: [blob sha, mode]"""
     found = {}
-    with tarfile.open(fileobj=io.BytesIO(data), mode="r:gz") as archive:
+    with tarfile.open(name=str(path), mode="r:gz") as archive:
         for member in archive:
             parts = member.name.strip("/").split("/")[1:]
             if not parts or not member.isfile() or parts[0] == ".git" or any(p in ("", ".", "..") for p in parts):
@@ -177,22 +186,57 @@ def _archive_files(data: bytes) -> dict[str, list]:
             if _ours("/".join(parts)):
                 continue
             with archive.extractfile(member) as given:
-                found["/".join(parts)] = [blob_sha(given.read()), "100755" if member.mode & 0o111 else "100644"]
+                found["/".join(parts)] = [_blob_sha_of(given, member.size), "100755" if member.mode & 0o111 else "100644"]
     return found
 
 
-def _app_files(app_id: str, user_id: str) -> dict[str, tuple[bytes, str]]:
-    """The app's files as they are now: path: (content, mode), from the spawner's zip of them"""
-    response = app_tools.call("GET", f"/apps/{app_id}/source/download", user_id, timeout=300, params={"name": "app"})
-    found = {}
-    with zipfile.ZipFile(io.BytesIO(response.content)) as archive:
-        for info in archive.infolist():
+def _spawner_download(app_id: str, user_id: str, target: Path):
+    """The app's files (without their history), as the spawner zips them, written to `target` as they come"""
+    if not apps.SPAWNER_URL:
+        raise GitHubError("This server can't run apps (SPAWNER_URL isn't set)")
+    headers = {"Authorization": f"Bearer {key}"} if (key := apps.token()) else {}
+    params = {"owner": user_id, "name": "app", "history": "false"}
+    try:
+        with httpx.stream("GET", f"{apps.SPAWNER_URL}/apps/{app_id}/source/download", params=params, headers=headers,
+                          timeout=httpx.Timeout(600, connect=10)) as response:
+            if response.status_code >= 400:
+                raise GitHubError(f"The spawner couldn't give the app's files ({response.status_code}): {response.read()[:300]!r}")
+            with open(target, "wb") as out:
+                for chunk in response.iter_bytes(1 << 20):
+                    out.write(chunk)
+    except httpx.HTTPError as e:
+        raise GitHubError(f"Couldn't reach the spawner: {e}")
+
+
+class AppFiles:
+    """The app's files as they are now, from the spawner's zip of them in a file of labb's own: `index`
+    is path: [blob sha, mode], and `read(path)` one file's content (only what a push sends)"""
+
+    def __init__(self, app_id: str, user_id: str):
+        self.folder = tempfile.TemporaryDirectory(prefix="labb-app-files-")
+        zipped = Path(self.folder.name) / "app.zip"
+        _spawner_download(app_id, user_id, zipped)
+        self.archive = zipfile.ZipFile(zipped)
+        self.names: dict[str, zipfile.ZipInfo] = {}
+        self.index: dict[str, list] = {}
+        for info in self.archive.infolist():
             path = info.filename.split("/", 1)[1] if "/" in info.filename else ""
             if not path or info.is_dir() or path == ".git" or path.startswith(".git/") or _ours(path):
                 continue
-            executable = (info.external_attr >> 16) & 0o111
-            found[path] = (archive.read(info), "100755" if executable else "100644")
-    return found
+            with self.archive.open(info) as given:
+                self.index[path] = [_blob_sha_of(given, info.file_size),
+                                    "100755" if (info.external_attr >> 16) & 0o111 else "100644"]
+            self.names[path] = info
+
+    def read(self, path: str) -> bytes:
+        return self.archive.read(self.names[path])
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_):
+        self.archive.close()
+        self.folder.cleanup()
 
 
 def _tree_files(token: str, repo: str, commit: str) -> dict[str, list]:
@@ -206,9 +250,8 @@ def _tree_files(token: str, repo: str, commit: str) -> dict[str, list]:
             and not _ours(e["path"])}
 
 
-def changes(synced: dict, files: dict) -> dict:
-    """What differs from GitHub's: {"added", "changed", "removed"} paths"""
-    now = {path: [blob_sha(data), mode] for path, (data, mode) in files.items()}
+def changes(synced: dict, now: dict) -> dict:
+    """What differs from GitHub's (both path: [blob sha, mode]): {"added", "changed", "removed"} paths"""
     return {"added": sorted(p for p in now if p not in synced),
             "changed": sorted(p for p in now if p in synced and now[p] != list(synced[p])),
             "removed": sorted(p for p in synced if p not in now)}
@@ -221,8 +264,24 @@ def _repo(repo: str) -> str:
     return repo
 
 
-def _archive(token: str, repo: str, sha: str) -> bytes:
-    return call(token, "GET", f"/repos/{repo}/tarball/{sha}", timeout=300).content
+def _archive(token: str, repo: str, sha: str, target: Path):
+    """GitHub's .tar.gz of the repository at `sha`, written to `target` as it comes (it can be big)"""
+    try:
+        with http.stream("GET", f"/repos/{repo}/tarball/{sha}", headers={"Authorization": f"Bearer {token}"},
+                         timeout=httpx.Timeout(900, connect=30)) as response:
+            if response.status_code >= 400:
+                raise GitHubError(f"GitHub said {response.status_code} to downloading {repo}")
+            with open(target, "wb") as out:
+                for chunk in response.iter_bytes(1 << 20):
+                    out.write(chunk)
+    except httpx.HTTPError as e:
+        raise GitHubError(f"Couldn't download it from GitHub: {e}")
+
+
+def _send(method: str, path: str, user_id: str, archive: Path, **params) -> dict:
+    """An archive streamed to the spawner from its file"""
+    with open(archive, "rb") as given:
+        return app_tools.call(method, path, user_id, timeout=1800, content=given, params=params).json()
 
 
 def import_repo(user_id: str, repo: str, branch: str | None = None, name: str | None = None) -> dict:
@@ -233,13 +292,15 @@ def import_repo(user_id: str, repo: str, branch: str | None = None, name: str | 
     if not BRANCH.match(branch):
         raise GitHubError("That isn't a branch name")
     sha = call(token, "GET", f"/repos/{repo}/commits/{branch}", headers={"Accept": "application/vnd.github.sha"}).text.strip()
-    data = _archive(token, repo, sha)
-    try:
-        synced = _archive_files(data)
-    except Exception:
-        raise GitHubError("GitHub's archive of it couldn't be read")
-    app = app_tools.call("POST", "/apps/import", user_id, timeout=900, content=data,
-                         params={"name": (name or "").strip() or about["name"], "origin": f"{repo}@{sha[:7]}"}).json()
+    with tempfile.TemporaryDirectory(prefix="labb-import-") as folder:
+        archive = Path(folder) / "repo.tar.gz"
+        _archive(token, repo, sha, archive)
+        try:
+            synced = _archive_files(archive)
+        except (tarfile.TarError, OSError, EOFError):
+            raise GitHubError("GitHub's archive of it couldn't be read")
+        app = _send("POST", "/apps/import", user_id, archive, name=(name or "").strip() or about["name"],
+                    origin=f"{repo}@{sha[:7]}")
     with lock, conn:
         conn.execute(f"INSERT INTO app_github ({COLUMNS}) VALUES (?, ?, ?, ?, ?, ?, NULL, NULL, NULL, NULL, ?)",
                      (app["id"], user_id, repo, branch, sha, json.dumps(synced), _now()))
@@ -265,7 +326,8 @@ def status(app_id: str, user_id: str) -> dict:
     if link is None:
         raise GitHubError("This app isn't from GitHub")
     token = _token(user_id)
-    files = _app_files(app_id, user_id)
+    with AppFiles(app_id, user_id) as files:
+        now_files = files.index
     pull = _pull(token, link)
     head = call(token, "GET", f"/repos/{link['repo']}/commits/{link['base_branch']}",
                 headers={"Accept": "application/vnd.github.sha"}).text.strip()
@@ -275,7 +337,7 @@ def status(app_id: str, user_id: str) -> dict:
     open_pull = pull is not None and pull["state"] == "open"
     return {
         "repo": link["repo"], "base_branch": link["base_branch"], "base_sha": link["base_sha"], "login": login_of(user_id),
-        "unpushed": changes(link["synced"], files),
+        "unpushed": changes(link["synced"], now_files),
         "pull_request": None if pull is None else {"number": pull["number"], "url": pull["html_url"], "title": pull["title"],
                                                   "state": "merged" if pull.get("merged_at") else pull["state"],
                                                   "branch": link["branch"]},
@@ -290,7 +352,12 @@ def pull_request(app_id: str, user_id: str, title: str, body: str = "") -> dict:
     if link is None:
         raise GitHubError("This app isn't from GitHub")
     token, repo = _token(user_id), link["repo"]
-    files = _app_files(app_id, user_id)
+    with AppFiles(app_id, user_id) as files:
+        return _push(app_id, link, token, repo, files, title, body)
+
+
+def _push(app_id: str, link: dict, token: str, repo: str, files: AppFiles, title: str, body: str) -> dict:
+    user_id = link["user_id"]
     default = call(token, "GET", f"/repos/{repo}").json()["default_branch"]
     pull = _pull(token, link)
     if pull is not None and pull["state"] == "open":
@@ -310,7 +377,7 @@ def pull_request(app_id: str, user_id: str, title: str, body: str = "") -> dict:
         merged = pull is not None and pull.get("merged_at") and link["pushed_sha"]
         parent, pull = (link["pushed_sha"] if merged else link["base_sha"]), None
     # What the commit changes: the app's files against its parent's, as GitHub has them
-    found = changes(_tree_files(token, repo, parent), files)
+    found = changes(_tree_files(token, repo, parent), files.index)
     if not any(found.values()):
         raise GitHubError("Its files are the same as on GitHub already: nothing to push")
     if sum(map(len, found.values())) > MAX_CHANGED:
@@ -318,9 +385,10 @@ def pull_request(app_id: str, user_id: str, title: str, body: str = "") -> dict:
     title = (title or "").strip()[:MAX_TITLE] or "Changes from labb"
     entries = []
     for path in found["added"] + found["changed"]:
-        data, mode = files[path]
-        blob = call(token, "POST", f"/repos/{repo}/git/blobs", json={"content": b64encode(data).decode(), "encoding": "base64"}).json()
-        entries.append({"path": path, "mode": mode, "type": "blob", "sha": blob["sha"]})
+        # One file at a time
+        blob = call(token, "POST", f"/repos/{repo}/git/blobs",
+                    json={"content": b64encode(files.read(path)).decode(), "encoding": "base64"}).json()
+        entries.append({"path": path, "mode": files.index[path][1], "type": "blob", "sha": blob["sha"]})
     entries += [{"path": path, "mode": "100644", "type": "blob", "sha": None} for path in found["removed"]]
     base_tree = call(token, "GET", f"/repos/{repo}/git/commits/{parent}").json()["tree"]["sha"]
     tree = call(token, "POST", f"/repos/{repo}/git/trees", json={"base_tree": base_tree, "tree": entries}).json()["sha"]
@@ -333,8 +401,7 @@ def pull_request(app_id: str, user_id: str, title: str, body: str = "") -> dict:
     else:
         # Fast-forward only: never over someone else's commits
         call(token, "PATCH", f"/repos/{repo}/git/refs/heads/{branch}", json={"sha": commit, "force": False})
-    synced = {path: [blob_sha(data), mode] for path, (data, mode) in files.items()}
-    _update_link(app_id, synced=synced, branch=branch, pr_number=pull["number"], pr_url=pull["html_url"], pushed_sha=commit)
+    _update_link(app_id, synced=dict(files.index), branch=branch, pr_number=pull["number"], pr_url=pull["html_url"], pushed_sha=commit)
     return {"url": pull["html_url"], "number": pull["number"], "branch": branch, "commit": commit,
             "files": {k: len(v) for k, v in found.items()}}
 
@@ -349,12 +416,16 @@ def update_from_github(app_id: str, user_id: str) -> dict:
     pull = _pull(token, link)
     if pull is not None and pull["state"] == "open":
         raise GitHubError(f"Its pull request #{pull['number']} is still open: merge or close it on GitHub first")
-    if any(changes(link["synced"], _app_files(app_id, user_id)).values()):
+    with AppFiles(app_id, user_id) as files:
+        unpushed = changes(link["synced"], files.index)
+    if any(unpushed.values()):
         raise GitHubError("It has changes that aren't on GitHub: open a pull request with them first")
     sha = call(token, "GET", f"/repos/{repo}/commits/{link['base_branch']}", headers={"Accept": "application/vnd.github.sha"}).text.strip()
-    data = _archive(token, repo, sha)
-    synced = _archive_files(data)
-    app_tools.call("PUT", f"/apps/{app_id}/source", user_id, timeout=300, content=data, params={"origin": f"{repo}@{sha[:7]}"})
+    with tempfile.TemporaryDirectory(prefix="labb-update-") as folder:
+        archive = Path(folder) / "repo.tar.gz"
+        _archive(token, repo, sha, archive)
+        synced = _archive_files(archive)
+        _send("PUT", f"/apps/{app_id}/source", user_id, archive, origin=f"{repo}@{sha[:7]}")
     _update_link(app_id, base_sha=sha, synced=synced, branch=None, pr_number=None, pr_url=None, pushed_sha=None)
     return {"base_sha": sha, "files": len(synced)}
 

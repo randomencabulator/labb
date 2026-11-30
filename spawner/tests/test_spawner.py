@@ -1085,3 +1085,14 @@ def test_an_import_follows_the_limits_an_admin_saved(http, docker):
         assert big.status_code == 400 and "Source size is 1 MB now" in big.json()["detail"]
     finally:
         spawner.limits.save({"app_source_mb": None, "app_files": None})
+
+
+def test_an_apps_files_download_without_their_history(http, docker):
+    import io
+    import zipfile
+    app = imported(http, repo_archive({"Dockerfile": "FROM x\n", "src/app.py": "print(1)\n"})).json()
+    plain = http.get(f"/apps/{app['id']}/source/download", params={"owner": "u1", "history": "false"})
+    names = zipfile.ZipFile(io.BytesIO(plain.content)).namelist()
+    assert sorted(names) == ["app/Dockerfile", "app/src/app.py"]
+    full = http.get(f"/apps/{app['id']}/source/download", params={"owner": "u1"})
+    assert any(n.startswith("app/.git/") for n in zipfile.ZipFile(io.BytesIO(full.content)).namelist())
