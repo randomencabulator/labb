@@ -119,6 +119,8 @@ def _unpack(data: bytes, target: Path, strip_top: bool = True):
     top folder, which `strip_top` leaves out): only files inside it, none of .git, within the source
     limits, with a Dockerfile (at the top or backend/Dockerfile) to build it"""
     count = total = 0
+    # As an admin set them (Settings → Limits), not the built-in defaults
+    most_files, most_bytes = limits.get("app_files"), limits.get("app_source_mb")
     try:
         archive = tarfile.open(fileobj=io.BytesIO(data), mode="r:gz")
     except (tarfile.TarError, OSError, EOFError):
@@ -133,10 +135,12 @@ def _unpack(data: bytes, target: Path, strip_top: bool = True):
             if any(part in ("", ".", "..") or "\\" in part for part in parts) or parts[0] == ".git":
                 continue
             count, total = count + 1, total + member.size
-            if count > MAX_FILES:
-                raise HTTPException(400, f"It has more than {MAX_FILES} files, the most an app may have")
-            if total > MAX_SOURCE:
-                raise HTTPException(400, f"Its files are more than {MAX_SOURCE // 1_000_000} MB, the most an app may have")
+            if count > most_files:
+                raise HTTPException(400, f"It has more than {most_files:,} files: Settings → Limits → Files per app is "
+                                         f"{most_files:,} now")
+            if total > most_bytes:
+                raise HTTPException(400, f"Its files are more than {most_bytes // 1_000_000:,} MB unpacked: Settings → "
+                                         f"Limits → Source size is {most_bytes // 1_000_000:,} MB now")
             path = target.joinpath(*parts)
             path.parent.mkdir(parents=True, exist_ok=True)
             with archive.extractfile(member) as given, open(path, "wb") as written:

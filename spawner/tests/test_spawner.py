@@ -1059,3 +1059,17 @@ def test_an_imports_archive_may_be_as_big_as_the_source_limit(http, docker, monk
     monkeypatch.setattr(spawner.sources, "MAX_SOURCE", 100)
     too_big = imported(http, repo_archive({"Dockerfile": "FROM python:3.14\n", "big.txt": "x" * 5000}))
     assert too_big.status_code == 413 and "Source size" in too_big.json()["detail"]
+
+
+def test_an_import_follows_the_limits_an_admin_saved(http, docker):
+    # Saved in Settings → Limits (limits.json), not the built-in defaults: and the errors say them
+    spawner.limits.save({"app_source_mb": 1024, "app_files": 2})
+    try:
+        assert spawner.archive_limit() == 1024 * 1_000_000
+        refused = imported(http, repo_archive({"Dockerfile": "FROM x\n", "a.py": "", "b.py": ""}))
+        assert refused.status_code == 400 and "Files per app is 2 now" in refused.json()["detail"]
+        spawner.limits.save({"app_files": 5000, "app_source_mb": 1})
+        big = imported(http, repo_archive({"Dockerfile": "FROM x\n", "big.bin": "x" * 1_200_000}))
+        assert big.status_code == 400 and "Source size is 1 MB now" in big.json()["detail"]
+    finally:
+        spawner.limits.save({"app_source_mb": None, "app_files": None})
