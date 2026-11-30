@@ -100,7 +100,7 @@ async def open_app(app_id: str, request: Request, user: dict = Depends(current_u
     # Stopped (by its owner, idle, or after a crash): opening it starts it again
     if app["status"] in ("exited", "created"):
         app = (await forward("POST", f"/apps/{app_id}/start", params={"owner": user["id"]})).json()
-    origin = apps.app_origin(request, app["port"])
+    origin = apps.app_origin(request, app["port"], app_id)
     ready = await apps.answers(app.get("upstream", ""))
     return {"url": f"{origin}/", "origin": origin, "ready": ready}
 
@@ -227,10 +227,10 @@ async def restore_version(app_id: str, version: str, user: dict = Depends(curren
     return (await forward("POST", path, params={"owner": user["id"]})).json()
 
 
-def with_api_url(found: dict, request: Request) -> dict:
-    """Its API's address, as this page's host on its port"""
+def with_api_url(found: dict, request: Request, app_id: str) -> dict:
+    """Its API's address: as this page's host on its port, or at APP_PUBLIC_URL"""
     if found.get("api", {}).get("port"):
-        found["api"]["origin"] = apps.app_origin(request, found["api"]["port"])
+        found["api"]["origin"] = apps.app_origin(request, found["api"]["port"], app_id, api=True)
         found["api"]["url"] = found["api"]["origin"] + "/rest/"
     return found
 
@@ -238,20 +238,20 @@ def with_api_url(found: dict, request: Request) -> dict:
 @router.get("/{app_id}/database")
 async def get_database(app_id: str, request: Request, user: dict = Depends(current_user)):
     """Its database: whether it has one, its tables, migrations and size, and its API"""
-    return with_api_url((await forward("GET", f"/apps/{checked(app_id)}/database", params={"owner": user["id"]})).json(), request)
+    return with_api_url((await forward("GET", f"/apps/{checked(app_id)}/database", params={"owner": user["id"]})).json(), request, app_id)
 
 
 @router.post("/{app_id}/api")
 async def make_api(app_id: str, request: Request, user: dict = Depends(current_user)):
     """Its API: /rest/ its tables, as its migrations grant them to anon, at its port + 100"""
     found = (await forward("POST", f"/apps/{checked(app_id)}/api", params={"owner": user["id"]}, timeout=300)).json()
-    return with_api_url(found, request)
+    return with_api_url(found, request, app_id)
 
 
 @router.delete("/{app_id}/api")
 async def remove_api(app_id: str, request: Request, user: dict = Depends(current_user)):
     found = (await forward("DELETE", f"/apps/{checked(app_id)}/api", params={"owner": user["id"]}, timeout=120)).json()
-    return with_api_url(found, request)
+    return with_api_url(found, request, app_id)
 
 
 class ApiSettings(BaseModel):
@@ -263,7 +263,7 @@ async def change_api(app_id: str, body: ApiSettings, request: Request, user: dic
     """Whether new users may sign up on its API"""
     found = (await forward("PATCH", f"/apps/{checked(app_id)}/api", params={"owner": user["id"]}, json=body.model_dump(),
                            timeout=300)).json()
-    return with_api_url(found, request)
+    return with_api_url(found, request, app_id)
 
 
 def checked_user(user_id: str) -> str:

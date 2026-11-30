@@ -70,7 +70,7 @@ PROMPT = (
     "the app's pages or JavaScript in the browser: LABB_API_KEY is the app's secret, so pages ask the app's own server.\n"
     "An app whose database API is on (db_schema says) can also use its tables straight from its page, with no server "
     "code (Postgres only, so its migrations can be Postgres's own SQL). In the React "
-    "code: `const api = await import(/* @vite-ignore */ `${location.protocol}//${location.hostname}:${Number(location.port) + 100}"
+    "code: `const api = await import(/* @vite-ignore */ `${location.port ? `${location.protocol}//${location.hostname}:${Number(location.port) + 100}` : location.origin.replace(/^(\\w+:\\/\\/[^.]+)/, '$1-api')}"
     "/client.js`)` (the comment keeps Vite from bundling it), then `api.from('items').select('select=*&order=id')`, `.insert({...})`, `.update('id=eq.3', {...})`, "
     "`.remove('id=eq.3')`, `api.rpc('fn', {...})` (PostgREST underneath: /rest/<table>?select=…&name=eq.…). Requests run as "
     "the `anon` role, or `authenticated` once someone has signed in, and have only what a migration grants them, e.g. "

@@ -184,14 +184,22 @@ def test_on_https_it_opens_with_https(client, spawner):
     assert behind_caddy.post(f"/apps/{ID}/open").json()["url"] == f"https://labb.lan:{PORT}/"
 
 
-def test_behind_a_tunnel_it_opens_at_app_public_url(client, spawner, monkeypatch):
-    monkeypatch.setattr(apps, "APP_PUBLIC_URL", "https://app-{port}.example.com")
+def test_behind_a_tunnel_it_opens_at_its_own_name(client, spawner, monkeypatch):
+    monkeypatch.setattr(apps, "APP_PUBLIC_URL", "https://{app}.example.com")
     client.post("/apps", json={"name": "Mine"})
     opened = client.post(f"/apps/{ID}/open", headers={"Host": "labb.example.com"}).json()
-    assert opened == {"url": f"https://app-{PORT}.example.com/", "origin": f"https://app-{PORT}.example.com", "ready": True}
+    assert opened == {"url": f"https://{ID}.example.com/", "origin": f"https://{ID}.example.com", "ready": True}
 
 
-def test_app_public_url_without_a_port_in_it_is_left_alone(client, spawner, monkeypatch):
+def test_its_api_is_at_its_name_and_api(monkeypatch):
+    from starlette.requests import Request
+    request = Request({"type": "http", "scheme": "http", "headers": [(b"host", b"labb.lan")], "path": "/"})
+    assert apps.app_origin(request, 9200, ID, api=True) == "http://labb.lan:9200"
+    monkeypatch.setattr(apps, "APP_PUBLIC_URL", "https://{app}.example.com")
+    assert apps.app_origin(request, 9200, ID, api=True) == f"https://{ID}-api.example.com"
+
+
+def test_app_public_url_without_the_app_in_it_is_left_alone(client, spawner, monkeypatch):
     # Every app at one address would be wrong, so it's not used
     monkeypatch.setattr(apps, "APP_PUBLIC_URL", "https://apps.example.com")
     client.post("/apps", json={"name": "Mine"})

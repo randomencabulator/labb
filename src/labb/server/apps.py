@@ -22,8 +22,9 @@ SPAWNER_TOKEN = os.getenv("SPAWNER_TOKEN", "")
 SPAWNER_TOKEN_FILE = os.getenv("SPAWNER_TOKEN_FILE", "")
 
 # Where apps are opened when their ports can't be reached on labb's host, e.g. behind a tunnel or a
-# proxy that only carries host names: an address with {port} in it, like https://app-{port}.example.com.
-# Each port's name then has to lead to that port (an app's API's port too, its port + 100)
+# proxy that only carries host names: an address with {app} in it, like https://{app}.example.com,
+# {app} being the app's id. Its API is then at <id>-api. The app router (app-router/, compose's
+# app-router) passes both to their containers, so one wildcard name leads to all of them.
 APP_PUBLIC_URL = os.getenv("APP_PUBLIC_URL", "").strip().rstrip("/")
 
 # The spawner's ids: 12 hex characters
@@ -102,11 +103,11 @@ def split_host(host: str) -> tuple[str, str]:
     return name, f":{port}" if colon else ""
 
 
-def app_origin(request: Request, port: int) -> str:
-    """Where an app is: APP_PUBLIC_URL with its port, else for the page labb was opened at, the same
-    scheme and host on the app's port"""
-    if "{port}" in APP_PUBLIC_URL:
-        return APP_PUBLIC_URL.replace("{port}", str(port))
+def app_origin(request: Request, port: int, app_id: str = "", api: bool = False) -> str:
+    """Where an app (or its API) is: APP_PUBLIC_URL with its id, else for the page labb was opened at,
+    the same scheme and host on its port"""
+    if "{app}" in APP_PUBLIC_URL and APP_ID.fullmatch(app_id):
+        return APP_PUBLIC_URL.replace("{app}", f"{app_id}-api" if api else app_id)
     hostname, _ = split_host(request.headers.get("host", ""))
     host = f"[{hostname}]" if ":" in hostname else hostname
     return f"{request.url.scheme}://{host}:{port}"

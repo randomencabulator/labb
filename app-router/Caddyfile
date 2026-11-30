@@ -1,0 +1,32 @@
+# The app router (compose.yaml's app-router): people's apps at a name each instead of a port each, for
+# a tunnel or a proxy that only carries host names (APP_PUBLIC_URL=https://{app}.example.com).
+# <id>.<domain> goes to the app's front, labb-app-<id>, and <id>-api.<domain> to its API,
+# labb-app-<id>-api, both on the labb-apps network. Only ids (12 hex characters) are taken, so no
+# other container on that network can be named. Plain http: the tunnel or proxy has the TLS.
+{
+	admin off
+	auto_https off
+	persist_config off
+}
+
+:8080 {
+	# labb's session cookie is never an app's to see (it's host-only, so this is in case it isn't)
+	@api header_regexp app Host ^([0-9a-f]{12})-api\.
+	handle @api {
+		reverse_proxy labb-app-{re.app.1}-api:8080 {
+			header_up Cookie "(__Host-)?labb_session=[^;]*;?\s*" ""
+		}
+	}
+
+	@app header_regexp app Host ^([0-9a-f]{12})\.
+	handle @app {
+		reverse_proxy labb-app-{re.app.1}:8080 {
+			header_up Cookie "(__Host-)?labb_session=[^;]*;?\s*" ""
+			flush_interval -1
+		}
+	}
+
+	handle {
+		respond "No such app" 404
+	}
+}

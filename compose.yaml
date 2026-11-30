@@ -345,6 +345,21 @@ services:
       retries: 10
     restart: unless-stopped
 
+  # The app router: apps at a name each (<id>.example.com, its API at <id>-api.example.com) instead of
+  # a port each, for a tunnel or a proxy that only carries host names. Point a wildcard name at it
+  # (*.example.com → http://127.0.0.1:9090) and set APP_PUBLIC_URL=https://{app}.example.com.
+  # See app-router/Caddyfile and docs/guide.md, Apps.
+  app-router:
+    image: caddy:2.11.9
+    ports:
+      - "${APP_ROUTER_BIND:-127.0.0.1}:${APP_ROUTER_PORT:-9090}:8080"
+    volumes:
+      - ./app-router/Caddyfile:/etc/caddy/Caddyfile:ro
+    networks: [apps]
+    read_only: true
+    cap_drop: [ALL]
+    restart: unless-stopped
+
   # https (optional): ./setup.sh https, then docker compose up -d. Caddy in front of labb on
   # 443 (http on 80 only sends people there), with certificates from its own CA on your network
   # (trust caddy-root.crt once on each device: ./setup.sh root) or Let's Encrypt's for a public

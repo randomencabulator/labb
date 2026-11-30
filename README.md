@@ -175,7 +175,7 @@ Settings are read from `.env` (see [`.env.example`](.env.example)). Admins can a
 | `EMBED_MODEL` | `embeddinggemma` | Ollama model for documents and memories, until an admin picks one in Settings → Models → Search |
 | `PORT` | `8000` | Web server port |
 | `APP_PORT_FIRST`, `APP_PORT_LAST` | `9100`, `9199` | Ports for apps, one each |
-| `APP_PUBLIC_URL` | | Behind a tunnel: where apps are, e.g. `https://app-{port}.example.com` ([Apps](docs/guide.md#apps)) |
+| `APP_PUBLIC_URL` | | Behind a tunnel: apps at a name each, e.g. `https://{app}.example.com` ([Apps](docs/guide.md#apps)) |
 | `TASK_WORKERS` | `1` | Tasks that run at once |
 
 Per-project and per-user settings go in `.labb/settings.json` ([Settings files](docs/guide.md#settings-files)). Speech, HTTPS, the browser and the other optional services are described in the [guide](docs/guide.md#server).
