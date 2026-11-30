@@ -1179,8 +1179,16 @@ def new_app(body: NewApp):
     return start(body.owner, name, body.starter, body.choices)
 
 
-# A repository's archive, at most (its files are checked against the source limits as it's unpacked)
-MAX_ARCHIVE = 100_000_000
+# A repository's archive, at least this much is taken (its files are checked against the source limits
+# as it's unpacked, so the larger Source size an admin sets is what counts: a compressed archive is never
+# bigger than the files it holds)
+MIN_ARCHIVE = 100_000_000
+
+
+def archive_limit() -> int:
+    """How big an imported repository's .tar.gz may be: the app source limit (Settings → Limits → Source
+    size), or 100 MB if that's smaller"""
+    return max(MIN_ARCHIVE, sources.MAX_SOURCE)
 
 
 @app.post("/apps/import", dependencies=[Depends(authorized)], status_code=201)
@@ -1193,8 +1201,9 @@ async def import_app(request: Request, owner: str, name: str, origin: str = ""):
     data = bytearray()
     async for chunk in request.stream():
         data += chunk
-        if len(data) > MAX_ARCHIVE:
-            raise HTTPException(413, f"The archive is more than {MAX_ARCHIVE // 1_000_000} MB")
+        if len(data) > (most := archive_limit()):
+            raise HTTPException(413, f"The archive is more than {most // 1_000_000} MB: raise the app source size "
+                                     "(Settings → Limits → Source size) to take a bigger one")
     if len(containers(owner=owner)) >= limits.get("app_count"):
         raise HTTPException(409, f"You have {limits.get('app_count')} apps already; remove one first")
     if limits.get("app_total") and len(containers()) >= limits.get("app_total"):
@@ -1209,8 +1218,9 @@ async def replace_source(app_id: str, request: Request, owner: str, origin: str 
     data = bytearray()
     async for chunk in request.stream():
         data += chunk
-        if len(data) > MAX_ARCHIVE:
-            raise HTTPException(413, f"The archive is more than {MAX_ARCHIVE // 1_000_000} MB")
+        if len(data) > (most := archive_limit()):
+            raise HTTPException(413, f"The archive is more than {most // 1_000_000} MB: raise the app source size "
+                                     "(Settings → Limits → Source size) to take a bigger one")
 
     def swap():
         with_source(app_id, owner)

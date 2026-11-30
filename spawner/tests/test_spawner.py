@@ -1048,3 +1048,14 @@ def test_an_imported_apps_files_are_replaced_by_a_newer_archive(http, docker):
     assert http.put(f"/apps/{app['id']}/source", params={"owner": "u2"}, content=newer).status_code == 404
     starter = made(http)
     assert http.put(f"/apps/{starter['id']}/source", params={"owner": "u1"}, content=newer).status_code == 409
+
+
+def test_an_imports_archive_may_be_as_big_as_the_source_limit(http, docker, monkeypatch):
+    # At least 100 MB; past that, as much as an app's files may be (Settings → Limits → Source size)
+    assert spawner.archive_limit() == spawner.MIN_ARCHIVE
+    monkeypatch.setattr(spawner.sources, "MAX_SOURCE", 500_000_000)
+    assert spawner.archive_limit() == 500_000_000
+    monkeypatch.setattr(spawner, "MIN_ARCHIVE", 100)
+    monkeypatch.setattr(spawner.sources, "MAX_SOURCE", 100)
+    too_big = imported(http, repo_archive({"Dockerfile": "FROM python:3.14\n", "big.txt": "x" * 5000}))
+    assert too_big.status_code == 413 and "Source size" in too_big.json()["detail"]
