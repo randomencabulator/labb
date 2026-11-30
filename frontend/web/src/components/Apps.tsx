@@ -1454,7 +1454,8 @@ export function AppView({ id }: { id: string }) {
             {!error && up && opening.state === "unreachable" && (
               <div className="problem app-message">
                 This browser can't reach {opening.origin}. Each app has a port of its own on labb's host, so that port needs to be
-                open to this device: is a firewall on the server letting labb's port through but not the apps' ones?
+                open to this device: is a firewall on the server letting labb's port through but not the apps' ones? Behind a
+                tunnel or a proxy that only carries host names, the ports can't be reached at all: set APP_PUBLIC_URL (see the guide).
               </div>
             )}
             {!error && up && opening.state === "not-answering" && (

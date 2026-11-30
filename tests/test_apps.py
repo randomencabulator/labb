@@ -184,6 +184,20 @@ def test_on_https_it_opens_with_https(client, spawner):
     assert behind_caddy.post(f"/apps/{ID}/open").json()["url"] == f"https://labb.lan:{PORT}/"
 
 
+def test_behind_a_tunnel_it_opens_at_app_public_url(client, spawner, monkeypatch):
+    monkeypatch.setattr(apps, "APP_PUBLIC_URL", "https://app-{port}.example.com")
+    client.post("/apps", json={"name": "Mine"})
+    opened = client.post(f"/apps/{ID}/open", headers={"Host": "labb.example.com"}).json()
+    assert opened == {"url": f"https://app-{PORT}.example.com/", "origin": f"https://app-{PORT}.example.com", "ready": True}
+
+
+def test_app_public_url_without_a_port_in_it_is_left_alone(client, spawner, monkeypatch):
+    # Every app at one address would be wrong, so it's not used
+    monkeypatch.setattr(apps, "APP_PUBLIC_URL", "https://apps.example.com")
+    client.post("/apps", json={"name": "Mine"})
+    assert client.post(f"/apps/{ID}/open", headers={"Host": "labb.lan"}).json()["url"] == f"http://labb.lan:{PORT}/"
+
+
 def test_an_app_from_before_ports_says_to_make_it_again(client, spawner):
     client.post("/apps", json={"name": "Old"})
     spawner["kept"][ID]["port"] = 0

@@ -21,6 +21,11 @@ SPAWNER_TOKEN = os.getenv("SPAWNER_TOKEN", "")
 # Or the file the spawner writes its token to on its first start (a volume both share in Docker)
 SPAWNER_TOKEN_FILE = os.getenv("SPAWNER_TOKEN_FILE", "")
 
+# Where apps are opened when their ports can't be reached on labb's host, e.g. behind a tunnel or a
+# proxy that only carries host names: an address with {port} in it, like https://app-{port}.example.com.
+# Each port's name then has to lead to that port (an app's API's port too, its port + 100)
+APP_PUBLIC_URL = os.getenv("APP_PUBLIC_URL", "").strip().rstrip("/")
+
 # The spawner's ids: 12 hex characters
 APP_ID = re.compile(r"[0-9a-f]{12}")
 
@@ -98,7 +103,10 @@ def split_host(host: str) -> tuple[str, str]:
 
 
 def app_origin(request: Request, port: int) -> str:
-    """Where an app is, for the page labb was opened at: the same scheme and host, on the app's port"""
+    """Where an app is: APP_PUBLIC_URL with its port, else for the page labb was opened at, the same
+    scheme and host on the app's port"""
+    if "{port}" in APP_PUBLIC_URL:
+        return APP_PUBLIC_URL.replace("{port}", str(port))
     hostname, _ = split_host(request.headers.get("host", ""))
     host = f"[{hostname}]" if ":" in hostname else hostname
     return f"{request.url.scheme}://{host}:{port}"
