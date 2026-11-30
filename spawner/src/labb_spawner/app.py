@@ -82,6 +82,7 @@ This is the only part of labb with the Docker socket, which is as good as root o
 keep it unpublished, reachable only by the server, with a token (see compose.yaml).
 """
 
+import asyncio
 import hashlib
 import json
 import os
@@ -308,6 +309,8 @@ def describe(container) -> dict:
         "detail": detail(shown, app_id),
         "restarts": int(shown.attrs.get("RestartCount") or 0),
         "server": has_server(container),
+        # Imported (from GitHub): its own Dockerfile builds it, and labb builds no page apart
+        "own_build": sources.builds_itself(app_id),
         # Which page build it serves, so its page can show a new one at once
         "page": (page := pages.last(app_id)).get("served"),
         # How its page's last build went (labb's inbox tells the owner when one fails on its own)
@@ -904,12 +907,20 @@ def remove_named(*names: str):
             pass
 
 
-def start(owner: str, name: str, starter: str, choices: dict[str, str] | None = None) -> dict:
+def start(owner: str, name: str, starter: str, choices: dict[str, str] | None = None, archive: bytes | None = None,
+          origin: str = "") -> dict:
+    """A new app, from a starter, or imported from `archive` (a repository's .tar.gz, `origin` saying
+    where from), which its own Dockerfile builds. An imported one is kept when its first build fails,
+    to be fixed in its chat; a starter that doesn't build is a bug, and goes."""
     ensure_network()
     app_id = uuid.uuid4().hex[:12]
     created = datetime.now(UTC).isoformat(timespec="seconds")
-    sources.make(app_id, starter, name, choices)
-    versions.save(app_id, f"Made from the {starter} starter")
+    if archive is not None:
+        sources.make_from_archive(app_id, archive)
+        versions.save(app_id, f"Imported from {origin or 'an archive'}")
+    else:
+        sources.make(app_id, starter, name, choices)
+        versions.save(app_id, f"Made from the {starter} starter")
     if pages.has_page(app_id):
         page = pages.ensure(app_id, build_page)
         if not page["ok"]:
@@ -917,10 +928,12 @@ def start(owner: str, name: str, starter: str, choices: dict[str, str] | None = 
             sources.remove(app_id)
             raise HTTPException(502, f"The {starter} starter's page didn't build: {page['error']}\n{tail_of(page['log'])}".strip())
     ok, log, error = build_image(app_id, 1)
-    if not ok:
+    if not ok and archive is None:
         pages.forget(app_id)
         sources.remove(app_id)
         raise HTTPException(502, f"The {starter} starter didn't build: {error}\n{tail_of(log)}".strip())
+    if archive is not None:
+        sources.save_build(app_id, 1, ok, log, error)
     server = server_image(app_id, 1)
     # Picking its port and starting it go together, so two new apps can't get the same one
     with _starting:
@@ -1164,6 +1177,49 @@ def new_app(body: NewApp):
     if limits.get("app_total") and len(containers()) >= limits.get("app_total"):
         raise HTTPException(409, f"This server has its most apps ({limits.get('app_total')}); someone has to remove one first")
     return start(body.owner, name, body.starter, body.choices)
+
+
+# A repository's archive, at most (its files are checked against the source limits as it's unpacked)
+MAX_ARCHIVE = 100_000_000
+
+
+@app.post("/apps/import", dependencies=[Depends(authorized)], status_code=201)
+async def import_app(request: Request, owner: str, name: str, origin: str = ""):
+    """A new app from a .tar.gz of a repository (the body), built and run by its own Dockerfile. labb
+    fetches the archive (with the person's GitHub token, which never comes here) and sends it."""
+    name = " ".join(name.split())[:MAX_NAME]
+    if not name:
+        raise HTTPException(400, "An app needs a name")
+    data = bytearray()
+    async for chunk in request.stream():
+        data += chunk
+        if len(data) > MAX_ARCHIVE:
+            raise HTTPException(413, f"The archive is more than {MAX_ARCHIVE // 1_000_000} MB")
+    if len(containers(owner=owner)) >= limits.get("app_count"):
+        raise HTTPException(409, f"You have {limits.get('app_count')} apps already; remove one first")
+    if limits.get("app_total") and len(containers()) >= limits.get("app_total"):
+        raise HTTPException(409, f"This server has its most apps ({limits.get('app_total')}); someone has to remove one first")
+    return await asyncio.to_thread(start, owner, name, sources.DEFAULT_STARTER, None, bytes(data), origin[:200])
+
+
+@app.put("/apps/{app_id}/source", dependencies=[Depends(authorized)])
+async def replace_source(app_id: str, request: Request, owner: str, origin: str = ""):
+    """An imported app's files replaced by a newer archive of its repository (the body), saved as a
+    version; build it to run them"""
+    data = bytearray()
+    async for chunk in request.stream():
+        data += chunk
+        if len(data) > MAX_ARCHIVE:
+            raise HTTPException(413, f"The archive is more than {MAX_ARCHIVE // 1_000_000} MB")
+
+    def swap():
+        with_source(app_id, owner)
+        versions.save(app_id, "Before updating from its repository")
+        sources.replace_from_archive(app_id, bytes(data))
+        versions.save(app_id, f"Updated from {origin[:200] or 'its repository'}")
+        return {"files": len(sources.files(app_id))}
+
+    return await asyncio.to_thread(swap)
 
 
 @app.get("/starters", dependencies=[Depends(authorized)])

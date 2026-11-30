@@ -972,3 +972,79 @@ def test_where_an_apps_api_answers_for_the_app_tester(monkeypatch):
     monkeypatch.setattr(spawner, "PUBLISH", False)
     assert spawner.api_upstream("0123456789ab", 9100) == ""
     assert spawner.api_upstream("0123456789ab", 0) == ""
+
+
+# --- Importing a repository (from GitHub, through labb) -------------------------------------------
+
+def repo_archive(files: dict[str, str], top: str = "owner-repo-abc123", links: dict[str, str] | None = None) -> bytes:
+    """A .tar.gz as GitHub gives a repository: everything in one top folder"""
+    import io
+    import tarfile
+    out = io.BytesIO()
+    with tarfile.open(fileobj=out, mode="w:gz") as archive:
+        for path, text in files.items():
+            data = text.encode()
+            info = tarfile.TarInfo(f"{top}/{path}")
+            info.size = len(data)
+            archive.addfile(info, io.BytesIO(data))
+        for path, target in (links or {}).items():
+            info = tarfile.TarInfo(f"{top}/{path}")
+            info.type, info.linkname = tarfile.SYMTYPE, target
+            archive.addfile(info)
+    return out.getvalue()
+
+
+def imported(http, archive: bytes, owner="u1", name="From GitHub"):
+    return http.post("/apps/import", params={"owner": owner, "name": name, "origin": "owner/repo@abc123"}, content=archive)
+
+
+def test_a_repository_is_imported_and_its_own_dockerfile_builds_it(http, docker):
+    archive = repo_archive({"Dockerfile": "FROM python:3.14\n", "app.py": "print('hi')\n",
+                            "frontend/package.json": "{}", "frontend/index.html": "<p>its own</p>"},
+                           links={"escape": "/etc/passwd"})
+    response = imported(http, archive)
+    assert response.status_code == 201, response.text
+    app = response.json()
+    assert app["own_build"] is True and app["server"] is True
+    paths = {f["path"] for f in http.get(f"/apps/{app['id']}/files", params={"owner": "u1"}).json()}
+    # Its files without GitHub's top folder; links aren't taken
+    assert {"Dockerfile", "app.py", "frontend/package.json"} <= paths and "escape" not in paths
+    # Its frontend/ is its Dockerfile's to build: labb builds no page of its own
+    assert spawner.pages.has_page(app["id"]) is False and not docker.page_builds
+    history = http.get(f"/apps/{app['id']}/versions", params={"owner": "u1"}).json()
+    assert history["versions"][-1]["message"] == "Imported from owner/repo@abc123"
+
+
+def test_an_import_needs_a_dockerfile_and_fits_the_limits(http, docker, monkeypatch):
+    assert imported(http, repo_archive({"README.md": "hi"})).status_code == 400
+    assert imported(http, b"not an archive").status_code == 400
+    monkeypatch.setattr(spawner.sources, "MAX_FILES", 2)
+    too_many = imported(http, repo_archive({"Dockerfile": "FROM x\n", "a.py": "", "b.py": ""}))
+    assert too_many.status_code == 400 and "files" in too_many.json()["detail"]
+    # Nothing is left of the ones refused
+    assert http.get("/apps", params={"owner": "u1"}).json() == []
+
+
+def test_an_import_that_doesnt_build_is_kept_to_fix(http, docker):
+    app = imported(http, repo_archive({"Dockerfile": "FROM python:3.14\nFAIL\n"})).json()
+    assert app["own_build"] is True and app["server"] is False
+    assert http.get(f"/apps/{app['id']}/build", params={"owner": "u1"}).json()["ok"] is False
+    http.put(f"/apps/{app['id']}/files/Dockerfile", params={"owner": "u1"}, json={"content": "FROM python:3.14\n"})
+    rebuilt = http.post(f"/apps/{app['id']}/build", params={"owner": "u1"}).json()
+    assert rebuilt["ok"] is True and rebuilt["app"]["server"] is True
+
+
+def test_an_imported_apps_files_are_replaced_by_a_newer_archive(http, docker):
+    app = imported(http, repo_archive({"Dockerfile": "FROM python:3.14\n", "old.py": "x"})).json()
+    newer = repo_archive({"Dockerfile": "FROM python:3.14\n", "new.py": "y"}, top="owner-repo-def456")
+    swapped = http.put(f"/apps/{app['id']}/source", params={"owner": "u1", "origin": "owner/repo@def456"}, content=newer)
+    assert swapped.status_code == 200, swapped.text
+    paths = {f["path"] for f in http.get(f"/apps/{app['id']}/files", params={"owner": "u1"}).json()}
+    assert paths == {"Dockerfile", "new.py"}
+    assert http.get(f"/apps/{app['id']}/versions", params={"owner": "u1"}).json()["versions"][0]["message"] == "Updated from owner/repo@def456"
+    # A bad one changes nothing; someone else's, or a starter's app, isn't replaced
+    assert http.put(f"/apps/{app['id']}/source", params={"owner": "u1"}, content=repo_archive({"x.py": ""})).status_code == 400
+    assert {f["path"] for f in http.get(f"/apps/{app['id']}/files", params={"owner": "u1"}).json()} == {"Dockerfile", "new.py"}
+    assert http.put(f"/apps/{app['id']}/source", params={"owner": "u2"}, content=newer).status_code == 404
+    starter = made(http)
+    assert http.put(f"/apps/{starter['id']}/source", params={"owner": "u1"}, content=newer).status_code == 409

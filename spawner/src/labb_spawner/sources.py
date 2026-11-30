@@ -8,10 +8,12 @@ no absolute paths, no `..`, no following a symlink out. Files and the folder hav
 """
 
 import html
+import io
 import json
 import os
 import re
 import shutil
+import tarfile
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -92,6 +94,87 @@ def make(app_id: str, starter: str, name: str, choices: dict[str, str] | None = 
             for placeholder, value in fills.items():
                 text = text.replace(placeholder, html.escape(value))
             path.write_text(text)
+
+
+# What an app is besides its files (next to src/, so its builds never see it): "own_build" for one
+# imported whole (a GitHub repository) that its own Dockerfile builds, with no page built apart
+ABOUT = "app.json"
+DOCKERFILES = ("backend/Dockerfile", "Dockerfile")
+
+
+def about(app_id: str) -> dict:
+    try:
+        return json.loads((folder(app_id) / ABOUT).read_text())
+    except (OSError, ValueError):
+        return {}
+
+
+def builds_itself(app_id: str) -> bool:
+    """An imported app: its Dockerfile builds all of it, and labb builds no page of its own"""
+    return bool(about(app_id).get("own_build"))
+
+
+def _unpack(data: bytes, target: Path, strip_top: bool = True):
+    """A .tar.gz's plain files into `target` (GitHub's archive of a repository has everything in one
+    top folder, which `strip_top` leaves out): only files inside it, none of .git, within the source
+    limits, with a Dockerfile (at the top or backend/Dockerfile) to build it"""
+    count = total = 0
+    try:
+        archive = tarfile.open(fileobj=io.BytesIO(data), mode="r:gz")
+    except (tarfile.TarError, OSError, EOFError):
+        raise HTTPException(400, "That isn't a .tar.gz archive")
+    with archive:
+        for member in archive:
+            parts = member.name.strip("/").split("/")
+            if strip_top:
+                parts = parts[1:]
+            if not parts or not member.isfile():
+                continue
+            if any(part in ("", ".", "..") or "\\" in part for part in parts) or parts[0] == ".git":
+                continue
+            count, total = count + 1, total + member.size
+            if count > MAX_FILES:
+                raise HTTPException(400, f"It has more than {MAX_FILES} files, the most an app may have")
+            if total > MAX_SOURCE:
+                raise HTTPException(400, f"Its files are more than {MAX_SOURCE // 1_000_000} MB, the most an app may have")
+            path = target.joinpath(*parts)
+            path.parent.mkdir(parents=True, exist_ok=True)
+            with archive.extractfile(member) as given, open(path, "wb") as written:
+                shutil.copyfileobj(given, written)
+            if member.mode & 0o111:
+                path.chmod(0o755)
+    if not any((target / name).is_file() for name in DOCKERFILES):
+        raise HTTPException(400, "It has no Dockerfile (at its top, or backend/Dockerfile): labb builds and runs "
+                                 "an imported app with its own Dockerfile, serving on $PORT (8080)")
+
+
+def make_from_archive(app_id: str, data: bytes, strip_top: bool = True):
+    """A new app's folder from a repository's .tar.gz, which its own Dockerfile builds"""
+    try:
+        _unpack(data, source(app_id), strip_top)
+    except BaseException:
+        remove(app_id)
+        raise
+    (folder(app_id) / ABOUT).write_text(json.dumps({"own_build": True}))
+
+
+def replace_from_archive(app_id: str, data: bytes, strip_top: bool = True):
+    """An imported app's files, all of them, as the archive has them now (a newer commit of its
+    repository); nothing changes if the archive won't do"""
+    if not builds_itself(app_id):
+        raise HTTPException(409, "Only an imported app's files are replaced by an archive")
+    fresh = folder(app_id) / "src.new"
+    shutil.rmtree(fresh, ignore_errors=True)
+    try:
+        _unpack(data, fresh, strip_top)
+    except BaseException:
+        shutil.rmtree(fresh, ignore_errors=True)
+        raise
+    old = folder(app_id) / "src.old"
+    shutil.rmtree(old, ignore_errors=True)
+    source(app_id).rename(old)
+    fresh.rename(source(app_id))
+    shutil.rmtree(old, ignore_errors=True)
 
 
 def remove(app_id: str):

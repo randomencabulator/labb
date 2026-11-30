@@ -53,6 +53,7 @@ import { moment } from "../format";
 import { Link, navigate, pathOf } from "../router";
 import { AppChat } from "./AppChat";
 import { AppWorkflows } from "./AppWorkflows";
+import { GitHubImport, GitHubPanel } from "./GitHubApps";
 import { studio } from "../studioApi";
 import {
   ChatsIcon,
@@ -105,6 +106,7 @@ export function AppsTab() {
   const [apps, setApps] = useState<App[] | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [naming, setNaming] = useState(false);
+  const [fromGithub, setFromGithub] = useState(false);
   const [name, setName] = useState("");
   const [starters, setStarters] = useState<Starter[]>([]);
   const [starter, setStarter] = useState("react");
@@ -149,12 +151,18 @@ export function AppsTab() {
     <>
       <div className="agents-intro">
         <p className="hint">Each app runs in a container of its own, built from its own files. Open one to use it here.</p>
-        {!naming && (
-          <button type="button" className="primary" onClick={() => setNaming(true)}>
-            New app
-          </button>
+        {!naming && !fromGithub && (
+          <div className="row">
+            <button type="button" className="primary" onClick={() => setNaming(true)}>
+              New app
+            </button>
+            <button type="button" onClick={() => setFromGithub(true)} title="Run a repository of yours here, and give changes back as pull requests">
+              From GitHub
+            </button>
+          </div>
         )}
       </div>
+      {fromGithub && <GitHubImport onMade={app => navigate(pathOf("apps", app.id))} onCancel={() => setFromGithub(false)} />}
       {naming && (
         <form className="app-new" onSubmit={start}>
           <div className="app-new-row">
@@ -212,7 +220,7 @@ export function AppsTab() {
         </form>
       )}
       {error && <div className="problem">{error}</div>}
-      {apps && apps.length === 0 && !naming && <p className="hint">No apps yet.</p>}
+      {apps && apps.length === 0 && !naming && !fromGithub && <p className="hint">No apps yet.</p>}
       <div className="app-tiles">
         {apps?.map(app => (
           <Link key={app.id} to={pathOf("apps", app.id)} className="app-tile">
@@ -1073,13 +1081,15 @@ function DatabasePanel({ app, onChanged }: { app: App; onChanged: (app: App) => 
   );
 }
 
-type Panel = "files" | "history" | "database" | "workflows" | "build" | "logs" | "settings";
+type Panel = "files" | "history" | "database" | "workflows" | "github" | "build" | "logs" | "settings";
 
 const PANELS: { id: Panel; label: string; icon: ReactNode }[] = [
   { id: "files", label: "Files", icon: <FileIcon /> },
   { id: "history", label: "History", icon: <ClockIcon /> },
   { id: "database", label: "Database", icon: <DatabaseIcon /> },
   { id: "workflows", label: "Workflows", icon: <StepIcon type="condition" size={13} /> },
+  // Only for an app imported from GitHub
+  { id: "github", label: "GitHub", icon: <ExternalIcon /> },
   { id: "build", label: "Build", icon: <HammerIcon /> },
   { id: "logs", label: "Logs", icon: <TerminalIcon /> },
   { id: "settings", label: "Settings", icon: <GearIcon /> },
@@ -1548,7 +1558,7 @@ export function AppView({ id }: { id: string }) {
                 />
               )}
               <div className="app-tabs" role="tablist" aria-label="The app's files, history, database, workflows, builds, logs and settings">
-                {PANELS.map(p => (
+                {PANELS.filter(p => p.id !== "github" || app.own_build).map(p => (
                   <button
                     key={p.id}
                     type="button"
@@ -1580,6 +1590,7 @@ export function AppView({ id }: { id: string }) {
                   {panel === "build" && <BuildOutput build={build} building={building} page={page} />}
                   {panel === "logs" && <Logs id={id} />}
                   {panel === "workflows" && <AppWorkflows appId={id} />}
+                  {panel === "github" && <GitHubPanel appId={id} onUpdated={() => setUnbuilt(true)} />}
                   {panel === "history" && <History app={app} onRestored={() => setUnbuilt(true)} />}
                   {panel === "database" && (
                     <DatabasePanel

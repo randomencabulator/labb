@@ -20,7 +20,8 @@ LABEL = "This app"
 DESCRIPTION = "Change, build and check the app this chat belongs to"
 # Not in "all tools": only the app's own chat has it
 ONLY_IF_ALLOWED = True
-RUN_TOGETHER = ("list_app_files", "read_app_file", "app_logs", "look_at_app", "app_history", "app_version_diff", "db_schema", "db_query")
+RUN_TOGETHER = ("list_app_files", "read_app_file", "app_logs", "look_at_app", "app_history", "app_version_diff", "db_schema", "db_query",
+                "github_status")
 
 # Set by the server: has `files`, `read_text`, `write`, `delete`, `build`, `logs` and `look`, each
 # `(config, ...)` returning text, or raising ValueError with what went wrong
@@ -97,7 +98,13 @@ PROMPT = (
     "Keep the app's own name, and keep it small and working at every step. Tell the user what you changed, briefly, "
     "once it works.\n"
     "Your notes here are this app's own, kept for its sessions: how it's built, what was decided, what's left. The "
-    "user's other notes aren't in them, and nothing you write here reaches their other chats."
+    "user's other notes aren't in them, and nothing you write here reaches their other chats.\n"
+    "An app imported from GitHub (list_app_files says so) is the repository's own code, not built the way above: its own "
+    "Dockerfile builds all of it (there's no page built apart, whatever its folders), at build_app, and it serves on $PORT "
+    "(8080); it runs read-only but /tmp and /data, as an unprivileged user. Keep to the repository's own layout and "
+    "conventions. Its changes go back to GitHub only as a pull request, from a branch of labb's own: github_status says "
+    "what isn't on GitHub yet, and open_pull_request pushes it and opens (or adds to) its pull request, only when the "
+    "user asks for one, and once it builds and works. Nothing is ever pushed to its main or default branch."
 )
 
 
@@ -427,5 +434,21 @@ def look_at_app(path: str = "/", config: RunnableConfig = None) -> str:
     return _run(config, "look", path)
 
 
+@tool
+def github_status(config: RunnableConfig = None) -> str:
+    """For an app imported from GitHub: its repository and branch, the files changed here that aren't on GitHub
+    yet, its pull request (if any) and whether the branch has newer commits."""
+    return _run(config, "github_status")
+
+
+@tool
+def open_pull_request(title: str, description: str = "", config: RunnableConfig = None) -> str:
+    """For an app imported from GitHub: push its changes to a branch of labb's own (labb/…) and open a pull request
+    to the branch it came from, or add them to its pull request if one is open. Never pushes to that branch or the
+    default one. Only when the user asks for a pull request (it publishes the changes on GitHub); build and check
+    the app first. title: what the change does; description: why, and how it was checked."""
+    return _run(config, "open_pull_request", title, description)
+
+
 TOOLS = [list_app_files, read_app_file, write_app_file, edit_app_file, delete_app_file, add_labb_helper, build_app, app_logs,
-         look_at_app, app_history, app_version_diff, restore_app_version, db_schema, db_query]
+         look_at_app, app_history, app_version_diff, restore_app_version, db_schema, db_query, github_status, open_pull_request]

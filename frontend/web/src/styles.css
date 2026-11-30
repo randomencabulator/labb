@@ -2103,3 +2103,15 @@ body.resizing-x iframe, body.resizing-y iframe { pointer-events: none; }
 .modal.remove-app { width: min(520px, 100%); padding: 18px 20px; display: block; }
 .modal.remove-app h3 { margin: 0 0 8px; }
 .remove-app-actions { justify-content: flex-end; flex-wrap: wrap; gap: 8px; margin-top: 14px; }
+/* Apps from GitHub (GitHubApps.tsx) */
+.github-token { margin: 8px 0; }
+.app-github { padding: 8px 12px; overflow: auto; min-height: 0; }
+.app-github h4 { margin: 10px 0 4px; font-size: 13px; }
+.github-changes { list-style: none; margin: 0; padding: 0; font-size: 13px; display: grid; gap: 2px; }
+.github-kind { display: inline-block; min-width: 62px; font-size: 11px; text-transform: uppercase; color: var(--muted); }
+.github-kind.added { color: var(--ok, #2e7d32); }
+.github-kind.removed { color: var(--error); }
+.github-state { font-size: 11px; text-transform: uppercase; padding: 1px 6px; border-radius: 8px; border: 1px solid var(--border); }
+.github-state.open { color: var(--ok, #2e7d32); }
+.github-state.merged { color: var(--accent); }
+.github-pr { display: grid; gap: 6px; margin-top: 10px; max-width: 720px; }

@@ -1467,8 +1467,37 @@ export type App = {
   server?: boolean;
   // Which build of its page (frontend/, built by itself after each change) is served
   page?: number | null;
+  // Imported (from GitHub): its own Dockerfile builds all of it
+  own_build?: boolean;
 };
 export const listApps = () => api<App[]>("/apps");
+
+// --- Apps from GitHub: a token of the person's, imports, and pull requests (never to main) ---
+export type GitHubRepo = { full_name: string; default_branch: string; private: boolean };
+export type GitHubChanges = { added: string[]; changed: string[]; removed: string[] };
+export type AppGitHub = {
+  repo: string;
+  base_branch: string;
+  base_sha: string;
+  login: string | null;
+  unpushed: GitHubChanges;
+  pull_request: { number: number; url: string; title: string; state: "open" | "closed" | "merged"; branch: string } | null;
+  open: boolean;
+  // Commits on its branch since its files' one
+  behind: number;
+};
+export const githubToken = () => api<{ login: string | null }>("/github/token");
+export const saveGithubToken = (token: string) => api<{ login: string }>("/github/token", { method: "PUT", ...json({ token }) });
+export const forgetGithubToken = () => api<void>("/github/token", { method: "DELETE" });
+export const githubRepos = () => api<GitHubRepo[]>("/github/repos");
+export const importFromGithub = (repo: string, branch: string, name: string) =>
+  api<App>("/apps/github", { method: "POST", ...json({ repo, branch: branch || null, name: name || null }) });
+export const appGithub = (id: string) => api<AppGitHub>(`/apps/${encodeURIComponent(id)}/github`);
+export const appPullRequest = (id: string, title: string, body: string) =>
+  api<{ url: string; number: number; branch: string; files: Record<string, number> }>(
+    `/apps/${encodeURIComponent(id)}/github/pull-request`, { method: "POST", ...json({ title, body }) });
+export const appUpdateFromGithub = (id: string) =>
+  api<{ base_sha: string; files: number }>(`/apps/${encodeURIComponent(id)}/github/update`, { method: "POST" });
 export const getApp = (id: string) => api<App>(`/apps/${encodeURIComponent(id)}`);
 export const createApp = (name: string, starter: string, choices: Record<string, string>) =>
   api<App>("/apps", { method: "POST", ...json({ name, starter, choices }) });

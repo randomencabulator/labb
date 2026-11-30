@@ -106,7 +106,13 @@ class Backend:
         listed = call("GET", f"/apps/{app_id}/files", user_id).json()
         state = app["status"] + (f" ({app['detail']})" if app.get("detail") else "")
         lines = [f"App {app['name']!r}: build {app['build']} runs, {state}."]
-        if not app.get("legacy"):
+        if app.get("own_build"):
+            from labb.server import github_apps
+            link = github_apps.link_of(app_id, user_id)
+            lines.append(f"Imported from GitHub ({link['repo']}, branch {link['base_branch']}): " if link else "Imported: ")
+            lines[-1] += ("its own Dockerfile builds all of it, at build_app; changes go back as a pull request "
+                          "(github_status, open_pull_request).")
+        elif not app.get("legacy"):
             page = self._page(app_id, user_id)
             if page and page.get("page"):
                 how = ("its latest build failed (look_at_app says why), so the one before is what's served" if page.get("ok") is False
@@ -244,6 +250,26 @@ class Backend:
         app_id, user_id = _who(config)
         written = call("POST", f"/apps/{app_id}/labb-helper", user_id, params={"language": language}).json()
         return f"Wrote {written['path']} ({written['size']:,} bytes): import it in the app's server code. Build to see it run."
+
+    def github_status(self, config) -> str:
+        from labb.server import github_apps
+        app_id, user_id = _who(config)
+        found = github_apps.status(app_id, user_id)
+        unpushed = found["unpushed"]
+        lines = [f"{found['repo']}, from {found['base_branch']} at {found['base_sha'][:7]}"
+                 + (f" ({found['behind']} newer commit(s) on {found['base_branch']})" if found["behind"] else "")]
+        listed = [f"{kind} {path}" for kind in ("added", "changed", "removed") for path in unpushed[kind]]
+        lines.append("Not on GitHub yet: " + (", ".join(listed[:40]) + (" …" if len(listed) > 40 else "") if listed else "nothing"))
+        pull = found["pull_request"]
+        lines.append(f"Pull request #{pull['number']} ({pull['state']}, {pull['branch']}): {pull['url']}" if pull else "No pull request yet")
+        return "\n".join(lines)
+
+    def open_pull_request(self, config, title: str, description: str) -> str:
+        from labb.server import github_apps
+        app_id, user_id = _who(config)
+        made = github_apps.pull_request(app_id, user_id, title, description)
+        counts = ", ".join(f"{n} {kind}" for kind, n in made["files"].items() if n)
+        return f"Pushed {counts} to {made['branch']}: pull request #{made['number']}, {made['url']}"
 
     def history(self, config) -> str:
         app_id, user_id = _who(config)
