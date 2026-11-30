@@ -33,7 +33,22 @@ def owner(accounts, monkeypatch):
         return {"id": app_id, "status": "running", "detail": "", "upstream": f"http://labb-app-{app_id}:8080"}
 
     monkeypatch.setattr(app_tools, "owned", owned)
+    # What the app offered workflows is the app's, test by test
+    from labb.server import app_workflows
+    from labb.chats import conn
+    app_workflows._contracts.clear()
+    conn.execute("DELETE FROM app_contracts")
     return user, TestClient(server.app, headers={"Authorization": f"Bearer {key}", **JSON})
+
+
+# What the app's server offers workflows, in the tests' fake apps
+CONTRACT = {"endpoints": [{"method": "POST", "path": "/api/items"}, {"method": "POST", "path": "/api/lists/{name}"},
+                          {"method": "POST", "path": "/api/scrape", "job": True}],
+            "jobs": {"status": "/api/jobs/{id}", "cancel": "/api/jobs/{id}/cancel"}}
+
+
+def contract_answer(method, url, contract=None):
+    return httpx.Response(200, json=CONTRACT if contract is None else contract, request=httpx.Request(method, url))
 
 
 @pytest.fixture
@@ -42,6 +57,8 @@ def app_server(monkeypatch):
     seen = []
 
     def request(method, url, headers=None, timeout=None, json=None, **kwargs):
+        if url.endswith("/api/workflow-contract"):
+            return contract_answer(method, url)
         seen.append({"method": method, "url": url, "json": json, "headers": headers or {}})
         return httpx.Response(201, json={"saved": json}, request=httpx.Request(method, url))
 
@@ -146,8 +163,9 @@ def test_a_workflow_without_an_app_cant_call_one(owner):
 
 def test_an_app_that_doesnt_answer_well_fails_the_step(owner, monkeypatch):
     user, _ = owner
+    monkeypatch.setattr(httpx, "request", lambda method, url, **kw: contract_answer(method, url) if url.endswith("/workflow-contract")
+                        else httpx.Response(500, text="boom", request=httpx.Request(method, url)))
     made = json.loads(mcp(user, "create_workflow", name="Fails", steps=STEPS, connections=CONNECTIONS))
-    monkeypatch.setattr(httpx, "request", lambda method, url, **kw: httpx.Response(500, text="boom", request=httpx.Request(method, url)))
     run = finished(engine.start(store.get_workflow(made["id"]), user["id"], trigger="test", inputs={"title": "x"}, draft=True))
     assert run["status"] == "failed" and "500" in step_of(run, "save")["error"] and "boom" in step_of(run, "save")["error"]
 
@@ -298,6 +316,8 @@ def scraper(monkeypatch):
 
     def request(method, url, headers=None, timeout=None, json=None, **kwargs):
         path = url.split(":8080", 1)[1]
+        if path == "/api/workflow-contract":
+            return contract_answer(method, url)
         if path == "/api/scrape":
             return httpx.Response(202, json={"id": 7}, headers={"Location": "/api/jobs/7"}, request=httpx.Request(method, url))
         looks.append(path)
@@ -348,3 +368,89 @@ def test_a_job_step_with_nowhere_to_ask_says_so(owner, app_server):
     made = json.loads(mcp(user, "create_workflow", name="Nowhere", steps=steps, connections=[{"source": "trigger", "target": "scrape"}]))
     ended = finished(engine.start(store.get_workflow(made["id"]), user["id"], trigger="test", draft=True))
     assert ended["status"] == "failed" and "status_url" in step_of(ended, "scrape")["error"]
+
+
+# --- Requirements: what workflows need of the app's server ------------------------------------
+
+def test_an_app_request_requires_its_endpoint_in_the_apps_contract():
+    contract = {"endpoints": [{"method": "POST", "path": "/api/schedules/{id}/run", "job": True},
+                              {"method": "GET", "path": "/api/words"}], "jobs": {"status": "/api/jobs/{id}"}}
+    problems = lambda **config: nodes.contract_problems({"method": "POST", **config}, contract, None)
+    # Its {id} matches a value or a {{reference}}
+    assert problems(path="/api/schedules/2w/run", follow=True) == []
+    assert problems(path="/api/schedules/{{trigger.which}}/run", follow=True) == []
+    assert "turn on Follow the job" in problems(path="/api/schedules/2w/run")[0]
+    assert "has no POST /api/scrape" in problems(path="/api/scrape")[0]
+    assert "answers at once" in nodes.contract_problems({"method": "GET", "path": "/api/words", "follow": True}, contract, None)[0]
+    no_status = {"endpoints": contract["endpoints"]}
+    assert any("no jobs.status" in p for p in nodes.contract_problems({"method": "POST", "path": "/api/schedules/1/run", "follow": True}, no_status, None))
+    # Without a contract: what to add, in full
+    said = nodes.contract_problems({"method": "POST", "path": "/api/x"}, None, "the app has no workflow contract")
+    assert "GET /api/workflow-contract" in said[0] and '"job": true' in said[0]
+
+
+@pytest.fixture
+def crossword(monkeypatch):
+    """The app as it was: it starts its scrape and answers at once, with no contract (yet)"""
+    app = {"contract": None, "looks": 0}
+
+    def request(method, url, headers=None, timeout=None, json=None, **kwargs):
+        path = url.split(":8080", 1)[1]
+        respond = lambda code, body: httpx.Response(code, json=body, request=httpx.Request(method, url))
+        if path == "/api/workflow-contract":
+            return respond(200, app["contract"]) if app["contract"] else respond(404, {"detail": "Not Found"})
+        if path == "/api/schedules/2w/run":
+            return respond(202, {"status_url": "/api/jobs/9"} if app["contract"] else {"started": True})
+        if path == "/api/jobs/9":
+            app["looks"] += 1
+            return respond(200, {"status": "done", "result": {"articles": 120}} if app["looks"] > 1 else
+                           {"status": "running", "progress": "88 articles"})
+        return respond(404, {"detail": "Not Found"})
+
+    monkeypatch.setattr(httpx, "request", request)
+    return app
+
+
+def test_a_workflow_whose_app_doesnt_meet_its_requirements_is_broken_until_the_server_does(owner, crossword):
+    from labb.server import app_workflows
+    user, client = owner
+    steps = [{"key": "trigger", "type": "trigger"},
+             {"key": "read", "type": "app", "label": "Read last 2 weeks", "config": {"method": "POST", "path": "/api/schedules/2w/run"}}]
+    made = json.loads(mcp(user, "create_workflow", name="Crossword – read last 2 weeks", steps=steps,
+                          connections=[{"source": "trigger", "target": "read"}]))
+    # Broken: the app says nothing of what it offers workflows
+    assert any("workflow contract" in p["problem"] for p in made["problems"])
+    assert client.get(f"/apps/{APP}/workflows").json()[0]["problems"] == 1
+    assert client.post(f"/studio/workflows/{made['id']}/runs", json={"inputs": {}, "draft": True}).status_code == 400
+    # What the chat sees: what each workflow needs, and what's unmet
+    needs = json.loads(mcp(user, "app_requirements"))
+    assert needs["unmet"] == 1 and needs["requirements"][0]["path"] == "/api/schedules/2w/run"
+    assert "no workflow contract" in needs["contract_problem"] and "/api/workflow-contract" in needs["how"]
+
+    # The server gets a contract that says the endpoint is a job: now the step has to follow it
+    crossword["contract"] = {"endpoints": [{"method": "POST", "path": "/api/schedules/{id}/run", "job": True}],
+                             "jobs": {"status": "/api/jobs/{id}"}}
+    app_workflows.forget_contract(APP)
+    still = json.loads(mcp(user, "read_workflow", workflow_id=made["id"]))["problems"]
+    assert len(still) == 1 and "turn on Follow the job" in still[0]["problem"]
+    fixed = json.loads(mcp(user, "edit_workflow", workflow_id=made["id"],
+                           edits=[{"op": "update", "key": "read", "config": {"follow": True, "poll_seconds": 2}}]))
+    assert fixed["problems"] == [] and json.loads(mcp(user, "app_requirements"))["unmet"] == 0
+    ran = finished(engine.start(store.get_workflow(made["id"]), user["id"], trigger="test", draft=True), timeout=20)
+    assert ran["status"] == "done" and step_of(ran, "read")["output"] == {"articles": 120}
+
+
+def test_a_stopped_app_is_checked_against_what_it_last_offered(owner, crossword, monkeypatch):
+    from labb.server import app_workflows
+    user, client = owner
+    crossword["contract"] = {"endpoints": [{"method": "POST", "path": "/api/schedules/{id}/run", "job": True}],
+                             "jobs": {"status": "/api/jobs/{id}"}}
+    steps = [{"key": "trigger", "type": "trigger"},
+             {"key": "read", "type": "app", "config": {"method": "POST", "path": "/api/schedules/2w/run", "follow": True}}]
+    made = json.loads(mcp(user, "create_workflow", name="Nightly", steps=steps, connections=[{"source": "trigger", "target": "read"}]))
+    assert made["problems"] == []
+    # Stopped (idle, say): what it said last still holds, so its schedule still runs (and starts it)
+    monkeypatch.setattr(app_tools, "owned", lambda app_id, user_id: {"id": app_id, "status": "exited", "detail": "Stopped",
+                                                                    "upstream": f"http://labb-app-{app_id}:8080"})
+    app_workflows._contracts.clear()
+    assert client.get(f"/studio/workflows/{made['id']}").json()["problems"] == []

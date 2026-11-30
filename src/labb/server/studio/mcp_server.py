@@ -38,6 +38,14 @@ This workflow belongs to an app, so it can work with the app's own server:
 - An "app" step (App request) calls the app's server: {"method": "POST", "path": "/api/…", "body": …}.
   Its output is what the server answers (JSON when it answers JSON). The path starts /api/ and may use
   {{references}}; a body that's one {{reference}} keeps its type, e.g. "{{summary}}".
+- Workflows REQUIRE what they call of the app's server: its server answers GET /api/workflow-contract with
+  {"endpoints": [{"method": "POST", "path": "/api/scrape", "job": true, "description": "..."}, ...],
+   "jobs": {"status": "/api/jobs/{id}", "cancel": "/api/jobs/{id}/cancel"}}, listing every endpoint a workflow
+  calls ({name} parts match any value). A step whose endpoint isn't there, or that doesn't follow an endpoint
+  the contract calls a job (or follows one that isn't), is a problem: the workflow is broken and doesn't run.
+  app_requirements lists what each workflow needs and what's unmet. When something is unmet, the fix is in
+  the app's server: add the endpoint, the job and its status address, and the contract (then build_app, and
+  check app_requirements again), not to drop the step.
 - Something that takes long in the app (reading sites, a big import) is a job the step follows: set
   "follow": true. The workflow then stays running, showing the job's progress, until the job ends; it
   must not end as soon as the job is started. The app's endpoint starts the job in the background and
@@ -147,6 +155,25 @@ def build() -> FastMCP:
                   "steps": len(w["draft"].get("nodes", [])), "problems": len(_problems(w))}
                  for w in store.app_workflows(_caller.get()[0], _caller.get()[1])]
         return _json(found) if found else "This app has no workflows yet."
+
+    @server.tool(annotations=READ_ONLY)
+    def app_requirements() -> str:
+        """What this app's workflows require of its server, step by step, and what it doesn't offer yet (`unmet`):
+        each App request needs its endpoint in the app's workflow contract (GET /api/workflow-contract), and an
+        endpoint that starts a job needs Follow the job and the job status address. A workflow with unmet
+        requirements is broken (it doesn't run): build what's missing in the server, build the app, and check here
+        again. Asks the app afresh."""
+        user()
+        from labb.server import app_workflows
+        user_id, app_id = _caller.get()
+        app_workflows.forget_contract(app_id)
+        contract = app_workflows.contract_for(app_id, user_id)
+        rows = app_workflows.requirements(user_id, app_id)
+        return _json({
+            "contract": contract[0] if contract else None,
+            "contract_problem": (contract[1] if contract else "the app isn't running, so its contract couldn't be read"),
+            "requirements": rows, "unmet": sum(len(r["unmet"]) for r in rows), "how": nodes.CONTRACT_HELP,
+        })
 
     @server.tool(annotations=READ_ONLY)
     def read_workflow(workflow_id: str) -> str:

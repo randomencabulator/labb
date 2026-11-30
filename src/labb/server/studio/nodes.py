@@ -36,6 +36,58 @@ LOOP_STEPS = ("agent", "prompt", "skill", "tool", "action", "app", "python", "tr
 # What an App request step sends: to the app's own server, so only its /api/… addresses
 APP_METHODS = ("GET", "POST", "PUT", "PATCH", "DELETE")
 APP_PATH = re.compile(r"^/api(/[^\s]*)?$")
+# Where an app's server says what it offers workflows (server/app_workflows.py's contract_for)
+CONTRACT_PATH = "/api/workflow-contract"
+CONTRACT_HELP = (
+    f"The app's server answers GET {CONTRACT_PATH} with {{\"endpoints\": [{{\"method\": \"POST\", \"path\": "
+    "\"/api/scrape\", \"job\": true, \"description\": \"…\"}, …], \"jobs\": {\"status\": \"/api/jobs/{id}\", "
+    "\"cancel\": \"/api/jobs/{id}/cancel\"}}: every endpoint a workflow calls, with job true for one that starts "
+    "something long (it answers at once with status_url, and the status address answers {\"status\": \"running\" | "
+    "\"done\" | \"failed\", \"progress\", \"message\", \"result\", \"error\"})"
+)
+
+
+def _segments(path: str) -> list[str]:
+    return path.split("?", 1)[0].rstrip("/").split("/")
+
+
+def contract_endpoint(contract: dict, method: str, path: str) -> dict | None:
+    """The contract's endpoint a step's request is: same method, and the same path, where the
+    contract's {name} parts and the step's {{references}} match anything"""
+    wanted = _segments(path)
+    for endpoint in contract.get("endpoints") or []:
+        if str(endpoint.get("method", "")).upper() != method:
+            continue
+        listed = _segments(str(endpoint.get("path", "")))
+        if len(listed) == len(wanted) and all(
+                a == b or (a.startswith("{") and a.endswith("}")) or "{{" in b for a, b in zip(listed, wanted)):
+            return endpoint
+    return None
+
+
+def contract_problems(config: dict, contract: dict | None, error: str | None) -> list[str]:
+    """What an App request step needs of the app's server that it doesn't offer: said as what to add"""
+    method, path = config.get("method") or "POST", str(config.get("path") or "").strip()
+    if not path:
+        return []
+    if contract is None:
+        return [f"App request: {error or 'the app has no workflow contract'}. {CONTRACT_HELP}."]
+    endpoint = contract_endpoint(contract, method, path)
+    if endpoint is None:
+        return [f"App request: the app's contract ({CONTRACT_PATH}) has no {method} {path}: add it to the server "
+                "and to its contract, or call an endpoint it has"]
+    problems = []
+    if endpoint.get("job") and not config.get("follow"):
+        problems.append(f"App request: {method} {path} starts a job in the app (its contract says so): turn on "
+                        "Follow the job, so the run lasts as long as the job and shows its progress")
+    if endpoint.get("job") and not (contract.get("jobs") or {}).get("status"):
+        problems.append("App request: the app's contract has jobs but no jobs.status (e.g. \"/api/jobs/{id}\"): add "
+                        "the status address to the server and the contract")
+    if config.get("follow") and not endpoint.get("job"):
+        problems.append(f"App request: Follow the job is on, but the app's contract says {method} {path} answers at "
+                        "once: make it a job in the server (it answers with status_url) and say \"job\": true, or "
+                        "turn Follow the job off")
+    return problems
 # The tools a tool step may call (the web chat's; no files or shell on the server)
 TOOLS = ("web_search", "fetch_page", "search_documents", "save_document", "remember", "forget")
 
@@ -455,10 +507,13 @@ class Lookups:
     """What a check looks up: the agents, skills, actions and models a user can use"""
 
     def __init__(self, agents=None, skills=None, actions=None, models=None, sandbox: bool = True, speech: dict | None = None,
-                 app: bool | None = None):
+                 app: bool | None = None, contract: tuple[dict | None, str | None] | None = None):
         self.agents, self.skills, self.actions, self.models, self.sandbox = agents, skills, actions, models, sandbox
         # Whether the workflow belongs to an app (App request steps need one); None doesn't check
         self.app = app
+        # Its app's workflow contract and why there's none, if there isn't: what its App request steps
+        # require of the app's server. None doesn't check (no app, or nothing known of it yet)
+        self.contract = contract
         # What speech.available() says: {"listen": bool, "speak": bool}; None doesn't check
         self.speech = speech
 
@@ -476,6 +531,9 @@ class Lookups:
             say(nid, "Speak steps need a model that speaks: an admin picks one in Settings → Models → Speech")
         if kind == "app" and self.app is False:
             say(nid, "App request steps are for an app's workflows: make it from the app's page (Workflows)")
+        if kind == "app" and self.contract is not None:
+            for problem in contract_problems(config, *self.contract):
+                say(nid, problem)
         if kind == "python" and not self.sandbox:
             say(nid, "Python steps need the sandbox, which this server doesn't have (SANDBOX_URL)")
         model = config.get("model")

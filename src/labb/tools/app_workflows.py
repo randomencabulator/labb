@@ -7,7 +7,7 @@ LABEL = "This app's workflows"
 DESCRIPTION = "Make, change, try and publish the workflows of the app this chat belongs to"
 # Not in "all tools": only the app's own chat has it
 ONLY_IF_ALLOWED = True
-RUN_TOGETHER = ("workflow_guide", "list_app_workflows", "read_workflow", "workflow_run")
+RUN_TOGETHER = ("workflow_guide", "list_app_workflows", "read_workflow", "workflow_run", "app_requirements")
 
 PROMPT = (
     "This app can have workflows (labb's Studio): steps that run one after another, by hand, on a schedule, "
@@ -16,7 +16,9 @@ PROMPT = (
     "with these tools rather than code for it: read workflow_guide first, then create_workflow, fix what it says "
     "is wrong with edit_workflow, try it with run_workflow, and publish_workflow once it works. The user sees "
     "each workflow as a diagram on the app's page (Workflows) and may change it there: read_workflow before "
-    "changing one you made earlier. For the app's server to start one, it needs the app's \"workflows\" access, "
+    "changing one you made earlier. Workflows require what they call of the app's server (its workflow contract, GET "
+    "/api/workflow-contract, and jobs for long work): when a workflow is broken or the user asks to fix one, run "
+    "app_requirements and build what's unmet in the server; build_app also says what's still unmet. For the app's server to start one, it needs the app's \"workflows\" access, "
     "which the user turns on on the app's page (Labb), and the workflow published."
 )
 

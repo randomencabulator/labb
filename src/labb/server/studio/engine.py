@@ -92,7 +92,18 @@ def lookups(user_id: str, workflow: dict | None = None) -> nodes.Lookups:
         sandbox=sandbox.available(),
         speech=speech.available(),
         app=bool(workflow.get("app_id")) if workflow is not None else None,
+        contract=_contract(user_id, workflow),
     )
+
+
+def _contract(user_id: str, workflow: dict | None):
+    """What its app's server offers workflows, for an app's workflow with App request steps"""
+    if not workflow or not workflow.get("app_id") or not any(
+            n.get("type") == "app" or (n.get("type") == "foreach" and (n.get("config") or {}).get("step_type") == "app")
+            for n in (workflow.get("draft") or {}).get("nodes", [])):
+        return None
+    from labb.server import app_workflows
+    return app_workflows.contract_for(workflow["app_id"], user_id)
 
 
 def definition_for(workflow: dict, draft: bool) -> tuple[dict, int | None]:

@@ -20,6 +20,7 @@ import httpx
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
 
+from labb.chats import conn, lock
 from labb.server import app_keys, app_tools, apps
 from labb.server.auth_routes import current_user
 from labb.server.studio import engine, nodes, store, templates
@@ -91,6 +92,106 @@ def exchange(app_id: str, user_id: str, method: str, path: str, body=None, timeo
         return (response.json() if len(response.content) <= MAX_ANSWER else text), response
     except ValueError:
         return text, response
+
+
+# --- The app's workflow contract ----------------------------------------------------------------
+#
+# What the app's server offers workflows, as it says at GET /api/workflow-contract (nodes.CONTRACT_HELP):
+# its App request steps require it (nodes.contract_problems), so a workflow whose app doesn't offer
+# what it calls, or doesn't say an endpoint is a job it should follow, is shown as broken and doesn't
+# run until the app does. Asked of the running app at most every CONTRACT_SECONDS (and at once after
+# a new build), and kept in `app_contracts` for when the app isn't running (stopped, idle).
+
+CONTRACT_SECONDS = 20
+MAX_CONTRACT = 100_000
+_contracts: dict[str, tuple[float, str, tuple]] = {}
+
+with lock, conn:
+    conn.execute("CREATE TABLE IF NOT EXISTS app_contracts (app_id TEXT PRIMARY KEY, build TEXT NOT NULL, "
+                 "contract TEXT, error TEXT, checked_at TEXT NOT NULL)")
+
+
+def _clean_contract(found) -> dict:
+    """The contract as the checks read it; ValueError with what's wrong with it"""
+    if not isinstance(found, dict) or not isinstance(found.get("endpoints"), list):
+        raise ValueError("its answer isn't {\"endpoints\": [...], \"jobs\": {...}}")
+    endpoints = []
+    for e in found["endpoints"][:200]:
+        if not isinstance(e, dict) or not isinstance(e.get("path"), str) or not nodes.APP_PATH.match(e["path"]):
+            raise ValueError(f"an endpoint isn't {{\"method\", \"path\": \"/api/…\", \"job\"}}: {json.dumps(e)[:200]}")
+        endpoints.append({"method": str(e.get("method") or "GET").upper(), "path": e["path"], "job": bool(e.get("job")),
+                          "description": str(e.get("description") or "")[:300]})
+    jobs = found.get("jobs") if isinstance(found.get("jobs"), dict) else {}
+    return {"endpoints": endpoints, "jobs": {k: jobs[k] for k in ("status", "cancel") if isinstance(jobs.get(k), str)}}
+
+
+def _ask_contract(upstream: str) -> tuple[dict | None, str | None]:
+    try:
+        response = httpx.request("GET", f"{upstream}{nodes.CONTRACT_PATH}", timeout=5)
+    except httpx.HTTPError as e:
+        return None, f"its server didn't answer GET {nodes.CONTRACT_PATH} ({type(e).__name__})"
+    if response.status_code == 404:
+        return None, f"the app has no workflow contract: its server doesn't answer GET {nodes.CONTRACT_PATH}"
+    if response.status_code >= 400 or len(response.content) > MAX_CONTRACT:
+        return None, f"its GET {nodes.CONTRACT_PATH} answered {response.status_code}"
+    try:
+        return _clean_contract(response.json()), None
+    except ValueError as e:
+        return None, f"its workflow contract (GET {nodes.CONTRACT_PATH}) can't be read: {e}"
+
+
+def contract_for(app_id: str, user_id: str) -> tuple[dict | None, str | None] | None:
+    """The app's contract (or None and why there's none), for checking its workflows; None when
+    nothing is known (the app isn't running and was never asked)"""
+    now_at = time.monotonic()
+    held = _contracts.get(app_id)
+    if held and held[0] > now_at:
+        return held[2]
+    app = app_tools.owned(app_id, user_id)
+    if app is None:
+        return None, "the app isn't there any more"
+    build = str(app.get("build", ""))
+    if held and held[1] == build and app.get("status") != "running":
+        return held[2]
+    if app.get("status") == "running" and app.get("upstream"):
+        found = _ask_contract(app["upstream"])
+        with lock, conn:
+            conn.execute("DELETE FROM app_contracts WHERE app_id = ?", (app_id,))
+            conn.execute("INSERT INTO app_contracts (app_id, build, contract, error, checked_at) VALUES (?, ?, ?, ?, ?)",
+                         (app_id, build, json.dumps(found[0]) if found[0] else None, found[1], now()))
+    else:
+        with lock:
+            row = conn.execute("SELECT contract, error FROM app_contracts WHERE app_id = ?", (app_id,)).fetchone()
+        if row is None:
+            return None
+        found = (json.loads(row[0]) if row[0] else None, row[1])
+    _contracts[app_id] = (now_at + CONTRACT_SECONDS, build, found)
+    return found
+
+
+def forget_contract(app_id: str):
+    """Asked again at the next check (after a build, say)"""
+    _contracts.pop(app_id, None)
+
+
+def requirements(user_id: str, app_id: str) -> list[dict]:
+    """What each of the app's workflows needs of its server, step by step, and whether it has it"""
+    contract = contract_for(app_id, user_id)
+    found = []
+    for workflow in store.app_workflows(user_id, app_id):
+        for node in workflow["draft"].get("nodes", []):
+            config = node.get("config") or {}
+            if node.get("type") == "foreach" and config.get("step_type") == "app":
+                config = config.get("step") or {}
+            elif node.get("type") != "app":
+                continue
+            method, path = config.get("method") or "POST", config.get("path") or ""
+            endpoint = nodes.contract_endpoint(contract[0], method, path) if contract and contract[0] else None
+            found.append({"workflow": workflow["name"], "workflow_id": workflow["id"], "step": node.get("key"),
+                          "method": method, "path": path, "follow": bool(config.get("follow")),
+                          "in_contract": endpoint is not None, "job": bool(endpoint and endpoint.get("job")),
+                          "unmet": nodes.contract_problems(config, *contract) if contract else []})
+    return found
 
 
 # --- Following a job the app runs ----------------------------------------------------------

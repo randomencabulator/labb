@@ -180,6 +180,8 @@ async def build_app(app_id: str, user: dict = Depends(current_user)):
     response = await forward("POST", f"/apps/{checked(app_id)}/build", params={"owner": user["id"]},
                              timeout=BUILD_TIMEOUT)
     built = response.json()
+    # Its workflows are checked against what the new build offers them
+    app_workflows.forget_contract(app_id)
     return {**built, "app": public(built["app"])}
 
 

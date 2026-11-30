@@ -95,6 +95,19 @@ def owned(app_id: str, user_id: str) -> dict | None:
         return None
 
 
+def _unmet(app_id: str, user_id: str) -> str:
+    """What the app's workflows still need of its server, after a build: nothing, or what to add"""
+    from labb.server import app_workflows
+    try:
+        unmet = [f"- {r['workflow']}, step {r['step']} ({r['method']} {r['path']}): {p}"
+                 for r in app_workflows.requirements(user_id, app_id) for p in r["unmet"]]
+    except Exception:
+        return ""
+    if not unmet:
+        return ""
+    return "\n\nThe app's workflows still need this of its server (app_requirements has the details):\n" + "\n".join(unmet[:20])
+
+
 def _file(app_id: str, path: str) -> str:
     return f"/apps/{app_id}/files/{quote(path)}"
 
@@ -190,12 +203,15 @@ class Backend:
     def build(self, config) -> str:
         app_id, user_id = _who(config)
         built = call("POST", f"/apps/{app_id}/build", user_id, timeout=BUILD_TIMEOUT, params={"note": "by labb in its chat"}).json()
+        from labb.server import app_workflows
+        app_workflows.forget_contract(app_id)
+        said_unmet = _unmet(app_id, user_id)
         page = built.get("page")
         server = built.get("server") or {"ok": built["ok"], "error": built["error"]}
         said = self._server_built(app_id, user_id, built, server, page)
         if page and not page["ok"]:
             said += "\n\n" + self._page_failed(app_id, user_id, page["error"] or "")
-        return said
+        return said + said_unmet
 
     def _server_built(self, app_id: str, user_id: str, built: dict, server: dict, page: dict | None) -> str:
         """What a build says about its server (and, for an app that's only its page, about it)"""
