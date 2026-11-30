@@ -743,9 +743,11 @@ def where(port: int) -> dict:
 
 def server_dockerfile(app_id: str) -> str | None:
     """What its server is built from: backend/Dockerfile, or a Dockerfile at the top (an app from
-    before pages were built apart); None for an app that's only its page"""
+    before pages were built apart), or for an imported app labb's own .labb/Dockerfile first; None for
+    an app that's only its page (or an imported one with no Dockerfile yet)"""
     root = sources.source(app_id)
-    return next((name for name in ("backend/Dockerfile", "Dockerfile") if (root / name).is_file()), None)
+    names = sources.DOCKERFILES if sources.builds_itself(app_id) else ("backend/Dockerfile", "Dockerfile")
+    return next((name for name in names if (root / name).is_file()), None)
 
 
 def build_image(app_id: str, number: int) -> tuple[bool, str, str | None]:
@@ -753,7 +755,9 @@ def build_image(app_id: str, number: int) -> tuple[bool, str, str | None]:
     without one has nothing to build, which works."""
     lines, error = [], None
     dockerfile = server_dockerfile(app_id)
-    if dockerfile is None:
+    if dockerfile is None and sources.builds_itself(app_id):
+        error = sources.NO_DOCKERFILE
+    elif dockerfile is None:
         lines.append("It has no server (no backend/Dockerfile): it's its page only.\n")
     elif sources.size(app_id) > limits.get("app_source_mb"):
         error = f"The app's files are over {limits.get('app_source_mb') // 1_000_000} MB"

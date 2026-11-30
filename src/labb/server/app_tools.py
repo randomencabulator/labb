@@ -125,6 +125,10 @@ class Backend:
             lines.append(f"Imported from GitHub ({link['repo']}, branch {link['base_branch']}): " if link else "Imported: ")
             lines[-1] += ("its own Dockerfile builds all of it, at build_app; changes go back as a pull request "
                           "(github_status, open_pull_request).")
+            if not {f["path"] for f in listed} & set(github_apps.DOCKERFILES):
+                lines.append("It has no Dockerfile yet, so it doesn't run: the user can pick how to run it on its page, or "
+                             "write .labb/Dockerfile (labb's own, never in pull requests) that builds it and serves it on "
+                             "$PORT (8080), then build_app.")
         elif not app.get("legacy"):
             page = self._page(app_id, user_id)
             if page and page.get("page"):

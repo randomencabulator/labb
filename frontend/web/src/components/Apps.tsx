@@ -53,7 +53,7 @@ import { moment } from "../format";
 import { Link, navigate, pathOf } from "../router";
 import { AppChat } from "./AppChat";
 import { AppWorkflows } from "./AppWorkflows";
-import { GitHubImport, GitHubPanel } from "./GitHubApps";
+import { GitHubImport, GitHubPanel, RunSetup } from "./GitHubApps";
 import { studio } from "../studioApi";
 import {
   ChatsIcon,
@@ -1531,7 +1531,10 @@ export function AppView({ id }: { id: string }) {
                 tunnel or a proxy that only carries host names, the ports can't be reached at all: give apps a name each with APP_PUBLIC_URL (see the guide).
               </div>
             )}
-            {!error && up && opening.state === "not-answering" && (
+            {app?.own_build && app.server === false && (
+              <RunSetup appId={id} onBuilt={built => (setApp(built), setLoads(n => n + 1))} />
+            )}
+            {!error && up && opening.state === "not-answering" && !(app?.own_build && app.server === false) && (
               <div className="problem app-message">{app?.name ?? "The app"} isn't answering yet. Try reloading in a moment, or look at its logs.</div>
             )}
             {!error && up && opening.state === "open" && (

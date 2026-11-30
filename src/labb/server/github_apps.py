@@ -43,6 +43,13 @@ BRANCH = re.compile(r"^[A-Za-z0-9._/-]{1,200}$")
 MAX_CHANGED = 300
 MAX_TITLE = 200
 MAX_BODY = 20_000
+# labb's own files in an imported app (its .labb/Dockerfile, say): how labb runs it, never pushed, never
+# counted as a change, and never taken as a removal of the repository's own .labb/ files
+OWN = ".labb/"
+
+
+def _ours(path: str) -> bool:
+    return path.startswith(OWN)
 
 with lock, conn:
     conn.execute("CREATE TABLE IF NOT EXISTS github_tokens (user_id TEXT PRIMARY KEY, token TEXT NOT NULL, "
@@ -167,6 +174,8 @@ def _archive_files(data: bytes) -> dict[str, list]:
             parts = member.name.strip("/").split("/")[1:]
             if not parts or not member.isfile() or parts[0] == ".git" or any(p in ("", ".", "..") for p in parts):
                 continue
+            if _ours("/".join(parts)):
+                continue
             with archive.extractfile(member) as given:
                 found["/".join(parts)] = [blob_sha(given.read()), "100755" if member.mode & 0o111 else "100644"]
     return found
@@ -179,7 +188,7 @@ def _app_files(app_id: str, user_id: str) -> dict[str, tuple[bytes, str]]:
     with zipfile.ZipFile(io.BytesIO(response.content)) as archive:
         for info in archive.infolist():
             path = info.filename.split("/", 1)[1] if "/" in info.filename else ""
-            if not path or info.is_dir() or path == ".git" or path.startswith(".git/"):
+            if not path or info.is_dir() or path == ".git" or path.startswith(".git/") or _ours(path):
                 continue
             executable = (info.external_attr >> 16) & 0o111
             found[path] = (archive.read(info), "100755" if executable else "100644")
@@ -193,7 +202,8 @@ def _tree_files(token: str, repo: str, commit: str) -> dict[str, list]:
     if listed.get("truncated"):
         raise GitHubError("GitHub's list of its files was cut short: the repository is too big for labb")
     return {e["path"]: [e["sha"], e["mode"]] for e in listed["tree"]
-            if e["type"] == "blob" and e["mode"] in ("100644", "100755") and not e["path"].startswith(".git/")}
+            if e["type"] == "blob" and e["mode"] in ("100644", "100755") and not e["path"].startswith(".git/")
+            and not _ours(e["path"])}
 
 
 def changes(synced: dict, files: dict) -> dict:
@@ -349,6 +359,93 @@ def update_from_github(app_id: str, user_id: str) -> dict:
     return {"base_sha": sha, "files": len(synced)}
 
 
+# --- How labb runs an imported app ----------------------------------------------------------------
+#
+# A repository with no Dockerfile (or none that runs here) gets labb's own, .labb/Dockerfile, made from
+# one of these kinds as the person picks (or written by its chat). Every app's server runs read-only but
+# /tmp and /data, as an unprivileged user with no capabilities, and serves on $PORT (8080).
+
+DOCKERFILES = (".labb/Dockerfile", "backend/Dockerfile", "Dockerfile")
+KINDS = {"static": "A website of files (HTML, CSS, JavaScript), served as they are",
+         "node": "A Node.js server (package.json): npm install, then its start command",
+         "python": "A Python server: its requirements, then its start command"}
+FOLDER = re.compile(r"^[A-Za-z0-9._-]+(/[A-Za-z0-9._-]+)*$")
+# Caddy as the app fronts have it (spawner/front/Dockerfile): the image's binary has a file capability,
+# which a container with every capability dropped can't run, so it's copied without it
+CADDY = "caddy:2.10.2-alpine"
+
+
+def caddyfile(spa: bool) -> str:
+    return ("{\n\tadmin off\n\tauto_https off\n\tpersist_config off\n}\n\n:{$PORT:8080} {\n\troot * /srv\n\tencode gzip\n"
+            + ("\ttry_files {path} {path}/ /index.html\n" if spa else "") + "\tfile_server\n}\n")
+
+
+def dockerfile_for(kind: str, folder: str = ".", spa: bool = False, start: str = "", build: str = "") -> dict[str, str]:
+    """labb's files to run an imported app of this kind: path: content"""
+    head = "# labb's own (.labb/ is never in its pull requests): how labb runs this repository\n"
+    if kind == "static":
+        source = "." if folder in ("", ".") else folder
+        return {
+            ".labb/Dockerfile": head + f"FROM {CADDY}\n"
+            "RUN cp /usr/bin/caddy /usr/bin/caddy.plain && mv /usr/bin/caddy.plain /usr/bin/caddy\n"
+            f"COPY {source} /srv\nCOPY .labb/Caddyfile /etc/caddy/Caddyfile\n"
+            "ENV XDG_CONFIG_HOME=/tmp/config XDG_DATA_HOME=/tmp/data\nEXPOSE 8080\n"
+            'CMD ["caddy", "run", "--config", "/etc/caddy/Caddyfile", "--adapter", "caddyfile"]\n',
+            ".labb/Caddyfile": caddyfile(spa),
+        }
+    command = json.dumps(["sh", "-c", start])
+    if kind == "node":
+        return {".labb/Dockerfile": head + "FROM node:24-alpine\nWORKDIR /app\nCOPY . .\n"
+                "RUN npm ci --no-audit --no-fund || npm install --no-audit --no-fund\n"
+                + (f"RUN {build}\n" if build else "")
+                + "ENV PORT=8080 NODE_ENV=production HOME=/tmp npm_config_cache=/tmp/.npm\nEXPOSE 8080\n"
+                f"CMD {command}\n"}
+    return {".labb/Dockerfile": head + "FROM python:3.14-slim\nWORKDIR /app\nCOPY . .\n"
+            "RUN if [ -f requirements.txt ]; then pip install --no-cache-dir -r requirements.txt; "
+            "elif [ -f pyproject.toml ]; then pip install --no-cache-dir .; fi\n"
+            + (f"RUN {build}\n" if build else "")
+            + "ENV PORT=8080 PYTHONUNBUFFERED=1 HOME=/tmp\nEXPOSE 8080\n"
+            f"CMD {command}\n"}
+
+
+def run_setup(app_id: str, user_id: str) -> dict:
+    """How the imported app is run: its Dockerfile, if it has one, and what to suggest if not"""
+    paths = [f["path"] for f in app_tools.call("GET", f"/apps/{app_id}/files", user_id).json()]
+    present = set(paths)
+    dockerfile = next((name for name in DOCKERFILES if name in present), None)
+    # Folders with an index.html, the top one first: where a website's files are
+    folders = sorted({p.rsplit("/", 1)[0] if "/" in p else "." for p in paths
+                      if p.rsplit("/", 1)[-1] == "index.html" and not _ours(p) and "node_modules/" not in p},
+                     key=lambda f: (f != ".", f.count("/"), f))[:20]
+    if "package.json" in present:
+        suggested, start = "node", "npm start"
+    elif {"requirements.txt", "pyproject.toml"} & present:
+        suggested, start = "python", ""
+    else:
+        suggested, start = "static", ""
+    return {"dockerfile": dockerfile, "suggested": suggested, "start": start, "folders": folders or ["."],
+            "kinds": [{"name": k, "description": v} for k, v in KINDS.items()]}
+
+
+def write_run_setup(app_id: str, user_id: str, kind: str, folder: str = ".", spa: bool = False, start: str = "",
+                    build: str = "") -> dict:
+    """labb's .labb/Dockerfile (and what it needs) for the app, as picked; build it afterwards"""
+    if kind not in KINDS:
+        raise GitHubError(f"A kind is one of {', '.join(KINDS)}")
+    folder = (folder or ".").strip().strip("/") or "."
+    if folder != "." and not FOLDER.match(folder) or ".." in folder.split("/"):
+        raise GitHubError("The folder is one of the app's, e.g. public or site/dist")
+    start, build = (start or "").strip(), (build or "").strip()
+    if any("\n" in text or len(text) > 300 for text in (start, build)):
+        raise GitHubError("A command is one line, at most 300 characters")
+    if kind != "static" and not start:
+        raise GitHubError("Say the command that starts its server (on $PORT, 8080), e.g. npm start")
+    files = dockerfile_for(kind, folder, spa, start, build)
+    for path, content in files.items():
+        app_tools.call("PUT", f"/apps/{app_id}/files/{path}", user_id, json={"content": content})
+    return {"written": list(files)}
+
+
 # --- Routes ---------------------------------------------------------------------------------------
 
 router = APIRouter()
@@ -362,6 +459,14 @@ class Import(BaseModel):
     repo: str = Field(min_length=3, max_length=300)
     branch: str | None = Field(None, max_length=200)
     name: str | None = Field(None, max_length=60)
+
+
+class RunSetup(BaseModel):
+    kind: str = Field(max_length=20)
+    folder: str = Field(".", max_length=200)
+    spa: bool = False
+    start: str = Field("", max_length=300)
+    build: str = Field("", max_length=300)
 
 
 class PullRequest(BaseModel):
@@ -415,6 +520,16 @@ def get_status(app_id: str, user: dict = Depends(current_user)):
 @router.post("/apps/{app_id}/github/pull-request")
 def make_pull_request(app_id: str, body: PullRequest, user: dict = Depends(current_user)):
     return _said(lambda: pull_request(apps.checked(app_id), user["id"], body.title, body.body))
+
+
+@router.get("/apps/{app_id}/run-setup")
+def get_run_setup(app_id: str, user: dict = Depends(current_user)):
+    return _said(lambda: run_setup(apps.checked(app_id), user["id"]))
+
+
+@router.put("/apps/{app_id}/run-setup")
+def put_run_setup(app_id: str, body: RunSetup, user: dict = Depends(current_user)):
+    return _said(lambda: write_run_setup(apps.checked(app_id), user["id"], body.kind, body.folder, body.spa, body.start, body.build))
 
 
 @router.post("/apps/{app_id}/github/update")

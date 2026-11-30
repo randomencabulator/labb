@@ -1015,8 +1015,20 @@ def test_a_repository_is_imported_and_its_own_dockerfile_builds_it(http, docker)
     assert history["versions"][-1]["message"] == "Imported from owner/repo@abc123"
 
 
-def test_an_import_needs_a_dockerfile_and_fits_the_limits(http, docker, monkeypatch):
-    assert imported(http, repo_archive({"README.md": "hi"})).status_code == 400
+def test_an_import_without_a_dockerfile_is_kept_for_its_chat_to_write_one(http, docker):
+    app = imported(http, repo_archive({"README.md": "hi", "src/main.rs": "fn main() {}"})).json()
+    assert app["own_build"] is True and app["server"] is False
+    build = http.get(f"/apps/{app['id']}/build", params={"owner": "u1"}).json()
+    assert build["ok"] is False and ".labb/Dockerfile" in build["error"]
+    # Its files can be changed (it has no frontend/ or backend/, but they're all its own)
+    written = http.put(f"/apps/{app['id']}/files/.labb/Dockerfile", params={"owner": "u1"}, json={"content": "FROM rust:1\n"})
+    assert written.status_code == 200, written.text
+    rebuilt = http.post(f"/apps/{app['id']}/build", params={"owner": "u1"}).json()
+    assert rebuilt["ok"] is True and rebuilt["app"]["server"] is True
+    assert docker.builds[-1].get("dockerfile") == ".labb/Dockerfile"
+
+
+def test_an_import_fits_the_limits(http, docker, monkeypatch):
     assert imported(http, b"not an archive").status_code == 400
     monkeypatch.setattr(spawner.sources, "MAX_FILES", 2)
     too_many = imported(http, repo_archive({"Dockerfile": "FROM x\n", "a.py": "", "b.py": ""}))
@@ -1043,7 +1055,7 @@ def test_an_imported_apps_files_are_replaced_by_a_newer_archive(http, docker):
     assert paths == {"Dockerfile", "new.py"}
     assert http.get(f"/apps/{app['id']}/versions", params={"owner": "u1"}).json()["versions"][0]["message"] == "Updated from owner/repo@def456"
     # A bad one changes nothing; someone else's, or a starter's app, isn't replaced
-    assert http.put(f"/apps/{app['id']}/source", params={"owner": "u1"}, content=repo_archive({"x.py": ""})).status_code == 400
+    assert http.put(f"/apps/{app['id']}/source", params={"owner": "u1"}, content=b"not an archive").status_code == 400
     assert {f["path"] for f in http.get(f"/apps/{app['id']}/files", params={"owner": "u1"}).json()} == {"Dockerfile", "new.py"}
     assert http.put(f"/apps/{app['id']}/source", params={"owner": "u2"}, content=newer).status_code == 404
     starter = made(http)

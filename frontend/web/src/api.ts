@@ -1496,6 +1496,17 @@ export const appGithub = (id: string) => api<AppGitHub>(`/apps/${encodeURICompon
 export const appPullRequest = (id: string, title: string, body: string) =>
   api<{ url: string; number: number; branch: string; files: Record<string, number> }>(
     `/apps/${encodeURIComponent(id)}/github/pull-request`, { method: "POST", ...json({ title, body }) });
+/** How labb runs an imported app: its Dockerfile, or what to make labb's own .labb/Dockerfile from */
+export type RunSetup = {
+  dockerfile: string | null;
+  suggested: "static" | "node" | "python";
+  start: string;
+  folders: string[];
+  kinds: { name: "static" | "node" | "python"; description: string }[];
+};
+export const getRunSetup = (id: string) => api<RunSetup>(`/apps/${encodeURIComponent(id)}/run-setup`);
+export const putRunSetup = (id: string, setup: { kind: string; folder: string; spa: boolean; start: string; build: string }) =>
+  api<{ written: string[] }>(`/apps/${encodeURIComponent(id)}/run-setup`, { method: "PUT", ...json(setup) });
 export const appUpdateFromGithub = (id: string) =>
   api<{ base_sha: string; files: number }>(`/apps/${encodeURIComponent(id)}/github/update`, { method: "POST" });
 export const getApp = (id: string) => api<App>(`/apps/${encodeURIComponent(id)}`);

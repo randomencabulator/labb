@@ -99,7 +99,14 @@ def make(app_id: str, starter: str, name: str, choices: dict[str, str] | None = 
 # What an app is besides its files (next to src/, so its builds never see it): "own_build" for one
 # imported whole (a GitHub repository) that its own Dockerfile builds, with no page built apart
 ABOUT = "app.json"
-DOCKERFILES = ("backend/Dockerfile", "Dockerfile")
+# labb's own Dockerfile for an imported app, when its repository has none (or one that doesn't run
+# here): kept out of its pull requests (labb's github_apps never pushes .labb/), so how labb runs it
+# stays labb's. Looked for first.
+LABB_DOCKERFILE = ".labb/Dockerfile"
+DOCKERFILES = (LABB_DOCKERFILE, "backend/Dockerfile", "Dockerfile")
+NO_DOCKERFILE = (f"It has no Dockerfile yet: write {LABB_DOCKERFILE} (labb's own, never in its pull requests), or a "
+                 "Dockerfile at its top to add one to the repository, that builds it and serves it on $PORT (8080); "
+                 "then build it")
 
 
 def about(app_id: str) -> dict:
@@ -117,7 +124,7 @@ def builds_itself(app_id: str) -> bool:
 def _unpack(data: bytes, target: Path, strip_top: bool = True):
     """A .tar.gz's plain files into `target` (GitHub's archive of a repository has everything in one
     top folder, which `strip_top` leaves out): only files inside it, none of .git, within the source
-    limits, with a Dockerfile (at the top or backend/Dockerfile) to build it"""
+    limits. One with no Dockerfile is taken too: its chat writes one (NO_DOCKERFILE)"""
     count = total = 0
     # As an admin set them (Settings → Limits), not the built-in defaults
     most_files, most_bytes = limits.get("app_files"), limits.get("app_source_mb")
@@ -147,9 +154,6 @@ def _unpack(data: bytes, target: Path, strip_top: bool = True):
                 shutil.copyfileobj(given, written)
             if member.mode & 0o111:
                 path.chmod(0o755)
-    if not any((target / name).is_file() for name in DOCKERFILES):
-        raise HTTPException(400, "It has no Dockerfile (at its top, or backend/Dockerfile): labb builds and runs "
-                                 "an imported app with its own Dockerfile, serving on $PORT (8080)")
 
 
 def make_from_archive(app_id: str, data: bytes, strip_top: bool = True):
@@ -189,7 +193,9 @@ def has_source(app_id: str) -> bool:
     """Whether it has files of its own: a page (frontend/), a server (backend/), or a Dockerfile at
     its top (from before pages were built apart)"""
     root = source(app_id)
-    return (root / "frontend").is_dir() or (root / "backend").is_dir() or (root / "Dockerfile").is_file()
+    # An imported one is all its own files, whatever they are
+    return (builds_itself(app_id) and root.is_dir()) or (root / "frontend").is_dir() or (root / "backend").is_dir() \
+        or (root / "Dockerfile").is_file()
 
 
 def inside(app_id: str, relative: str) -> Path:

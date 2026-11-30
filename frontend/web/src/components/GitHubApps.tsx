@@ -9,7 +9,11 @@ import {
   appGithub,
   appPullRequest,
   appUpdateFromGithub,
+  buildApp,
   forgetGithubToken,
+  getRunSetup,
+  putRunSetup,
+  type RunSetup as Setup,
   githubRepos,
   githubToken,
   importFromGithub,
@@ -108,6 +112,96 @@ export function GitHubImport({ onMade, onCancel }: { onMade: (app: App) => void;
         <button type="button" onClick={onCancel} disabled={importing}>Cancel</button>
       </div>
       {importing && <p className="hint">Downloading it and building it with its Dockerfile: a first build can take a few minutes.</p>}
+    </form>
+  );
+}
+
+/** An imported app with no Dockerfile yet: how labb should run it, as the person picks. Written as labb's
+ * own .labb/Dockerfile (never in its pull requests), then built. */
+export function RunSetup({ appId, onBuilt }: { appId: string; onBuilt: (app: App) => void }) {
+  const [setup, setSetup] = useState<Setup | null>(null);
+  const [kind, setKind] = useState<string>("static");
+  const [folder, setFolder] = useState(".");
+  const [spa, setSpa] = useState(false);
+  const [start, setStart] = useState("");
+  const [build, setBuild] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    getRunSetup(appId).then(
+      found => {
+        setSetup(found);
+        setKind(found.suggested);
+        setFolder(found.folders[0] ?? ".");
+        setStart(found.start);
+      },
+      e => setError((e as Error).message),
+    );
+  }, [appId]);
+
+  const go = async (event: FormEvent) => {
+    event.preventDefault();
+    setBusy(true);
+    setError(null);
+    try {
+      await putRunSetup(appId, { kind, folder, spa, start, build });
+      const built = await buildApp(appId);
+      if (!built.ok) setError(`It didn't build: ${built.error}. Change the choice below, or ask its chat to fix .labb/Dockerfile.`);
+      onBuilt(built.app);
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  if (error && !setup) return <div className="problem app-message">{error}</div>;
+  if (!setup || setup.dockerfile) return null;
+  return (
+    <form className="run-setup" onSubmit={go}>
+      <h3>How should labb run it?</h3>
+      <p className="hint">
+        The repository has no Dockerfile, so labb needs to know what it is. Your pick is written as labb's own{" "}
+        <code>.labb/Dockerfile</code>, which is never part of its pull requests. Or ask its chat to write one.
+      </p>
+      <div className="app-starters" role="radiogroup" aria-label="What it is">
+        {setup.kinds.map(k => (
+          <label key={k.name} className={k.name === kind ? "app-starter on" : "app-starter"}>
+            <input type="radio" name="run-kind" value={k.name} checked={k.name === kind} onChange={() => setKind(k.name)} disabled={busy} />
+            <b>{k.name === "static" ? "Static website" : k.name === "node" ? "Node.js server" : "Python server"}</b>
+            <span className="muted">{k.description}</span>
+          </label>
+        ))}
+      </div>
+      {kind === "static" ? (
+        <div className="app-new-row">
+          <label className="field-inline">
+            Its files are in
+            <select value={folder} onChange={e => setFolder(e.target.value)} disabled={busy}>
+              {setup.folders.map(f => <option key={f} value={f}>{f === "." ? "the top folder" : `${f}/`}</option>)}
+            </select>
+          </label>
+          <label className="field-inline">
+            <input type="checkbox" checked={spa} onChange={e => setSpa(e.target.checked)} disabled={busy} />
+            Single-page app (other addresses get index.html)
+          </label>
+        </div>
+      ) : (
+        <div className="app-new-row">
+          <input value={build} onChange={e => setBuild(e.target.value)} placeholder="Build command (optional), e.g. npm run build"
+            aria-label="Build command" disabled={busy} />
+          <input value={start} onChange={e => setStart(e.target.value)} required
+            placeholder={kind === "node" ? "npm start" : "uvicorn main:app --host 0.0.0.0 --port $PORT"} aria-label="Start command" disabled={busy} />
+        </div>
+      )}
+      {error && <p className="problem">{error}</p>}
+      <div className="app-new-row">
+        <button type="submit" className="primary" disabled={busy || (kind !== "static" && !start.trim())}>
+          {busy ? "Building…" : "Set it up and build"}
+        </button>
+        {kind !== "static" && <span className="muted small">Its server has to listen on $PORT (8080).</span>}
+      </div>
     </form>
   );
 }

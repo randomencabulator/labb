@@ -173,6 +173,11 @@ class FakeSpawner:
                 for name, data in self.files.items():
                     archive.writestr(f"app/{name}", data)
             return httpx.Response(200, content=out.getvalue(), request=request)
+        if path == f"/apps/{APP}/files" and method == "GET":
+            return httpx.Response(200, json=[{"path": p, "size": len(d)} for p, d in self.files.items()], request=request)
+        if path.startswith(f"/apps/{APP}/files/") and method == "PUT":
+            self.files[path.split("/files/", 1)[1]] = kwargs["json"]["content"].encode()
+            return httpx.Response(200, json={}, request=request)
         if path.endswith("/source") and method == "PUT":
             self.unpack(kwargs["content"])
             return httpx.Response(200, json={"files": len(self.files)}, request=request)
@@ -325,3 +330,33 @@ def test_someone_elses_app_isnt_theirs_to_push(person, github, spawner, accounts
     other = TestClient(server.app, headers={"Authorization": f"Bearer {accounts['member'][1]}", "Accept": "application/json"})
     assert other.get(f"/apps/{APP}/github").status_code == 400
     assert other.post(f"/apps/{APP}/github/pull-request", json={"title": "x"}).status_code == 400
+
+
+def test_an_app_without_a_dockerfile_is_set_up_as_picked_and_labbs_files_stay_out_of_pull_requests(person, github, spawner):
+    user, client = person
+    imported(client)
+    del spawner.files["Dockerfile"]
+    spawner.files["site/index.html"] = b"<h1>fjalth</h1>"
+    spawner.files["site/about/index.html"] = b"about"
+    setup = client.get(f"/apps/{APP}/run-setup").json()
+    assert setup["dockerfile"] is None and setup["suggested"] == "static" and setup["folders"][:2] == ["site", "site/about"]
+    # Bad picks are refused
+    assert client.put(f"/apps/{APP}/run-setup", json={"kind": "rust"}).status_code == 400
+    assert client.put(f"/apps/{APP}/run-setup", json={"kind": "static", "folder": "../etc"}).status_code == 400
+    assert client.put(f"/apps/{APP}/run-setup", json={"kind": "node"}).status_code == 400
+    written = client.put(f"/apps/{APP}/run-setup", json={"kind": "static", "folder": "site", "spa": True}).json()
+    assert written["written"] == [".labb/Dockerfile", ".labb/Caddyfile"]
+    assert b"COPY site /srv" in spawner.files[".labb/Dockerfile"] and b"try_files" in spawner.files[".labb/Caddyfile"]
+    assert client.get(f"/apps/{APP}/run-setup").json()["dockerfile"] == ".labb/Dockerfile"
+    # labb's own files are never a change, and never pushed
+    unpushed = client.get(f"/apps/{APP}/github").json()["unpushed"]
+    assert not any(p.startswith(".labb/") for kind in unpushed.values() for p in kind)
+    made = client.post(f"/apps/{APP}/github/pull-request", json={"title": "Site"}).json()
+    assert not any(p.startswith(".labb/") for p in github.files_at(github.refs[made["branch"]]))
+
+
+def test_node_and_python_set_ups_run_their_start_command():
+    node = github_apps.dockerfile_for("node", start="npm start", build="npm run build")[".labb/Dockerfile"]
+    assert "FROM node:24-alpine" in node and "RUN npm run build" in node and 'CMD ["sh", "-c", "npm start"]' in node
+    python = github_apps.dockerfile_for("python", start="uvicorn main:app --host 0.0.0.0 --port $PORT")[".labb/Dockerfile"]
+    assert "requirements.txt" in python and '"uvicorn main:app --host 0.0.0.0 --port $PORT"' in python
