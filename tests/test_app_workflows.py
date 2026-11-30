@@ -211,3 +211,140 @@ def test_removing_the_app_deletes_or_keeps_its_workflows_as_asked(owner, app_ser
         assert kept["app_id"] is None and any("app's workflows" in p["message"] for p in kept["problems"])
     assert store.get_workflow(loose) is not None
     assert client.delete(f"/apps/{APP}?workflows=everything").status_code == 422
+
+
+# --- Following a job the app runs -------------------------------------------------------------
+
+class Job:
+    """A job in the app: each status answer is the next of `answers`; requests are kept"""
+
+    def __init__(self, *answers, cancel=True):
+        self.answers, self.asked, self.cancelled = list(answers), [], False
+        self.cancel = cancel
+
+    def exchange(self, app_id, user_id, method, path, body=None, timeout=60, headers=None):
+        self.asked.append((method, path))
+        if path == "/api/jobs/1/cancel":
+            self.cancelled = True
+            return {}, None
+        answer = self.answers.pop(0) if len(self.answers) > 1 else self.answers[0]
+        if isinstance(answer, Exception):
+            raise answer
+        return ({**answer, "cancel_url": "/api/jobs/1/cancel"} if self.cancel and isinstance(answer, dict) else answer), None
+
+
+def follow_with(monkeypatch, job: Job, stopped=lambda: False, stalled=15.0, limit=360.0, app_status="running", detail=""):
+    from labb.server import app_workflows
+    monkeypatch.setattr(app_workflows, "exchange", job.exchange)
+    monkeypatch.setattr(app_tools, "owned", lambda app_id, user_id: {"status": app_status, "detail": detail})
+    clock = iter(range(0, 10**6, 60))  # a minute passes at each look at the clock
+    seen = []
+    result = app_workflows.follow(APP, "u", "/api/jobs/1", poll_seconds=10, stalled_minutes=stalled, job_minutes=limit,
+                                  stopped=stopped, report=seen.append, sleep=lambda s: None, clock=lambda: next(clock))
+    return result, seen
+
+
+def test_a_job_is_followed_until_its_done(monkeypatch):
+    job = Job({"status": "running", "progress": 1}, {"status": "running", "progress": 2},
+              {"status": "done", "result": {"words": 88}})
+    result, seen = follow_with(monkeypatch, job)
+    assert result == {"words": 88} and [s["progress"] for s in seen[:2]] == [1, 2] and not job.cancelled
+
+
+@pytest.mark.parametrize("answers, said, cancelled", [
+    ([{"status": "failed", "error": "telegrafi said 503"}], "telegrafi said 503", False),
+    ([{"status": "running", "progress": 5}], "no progress for 15 minutes", True),
+    ([{"status": "maybe"}], "running, done or failed", False),
+    (["not json"], "didn't answer JSON", False),
+])
+def test_a_job_that_fails_stalls_or_answers_wrong_fails_the_step(monkeypatch, answers, said, cancelled):
+    from labb.server import app_workflows
+    job = Job(*answers)
+    with pytest.raises(ValueError, match=said):
+        follow_with(monkeypatch, job)
+    assert job.cancelled is cancelled
+    assert app_workflows  # the module is the one patched
+
+
+def test_a_job_whose_app_stops_or_forgets_it_fails(monkeypatch):
+    with pytest.raises(ValueError, match="stopped while the job ran"):
+        follow_with(monkeypatch, Job(ValueError("Couldn't reach the app")), app_status="exited", detail="Crashed (exit code 137)")
+    with pytest.raises(ValueError, match="doesn't know the job"):
+        follow_with(monkeypatch, Job(ValueError("The app answered 404 to GET /api/jobs/1: not found")))
+    # Still running but not answering: a few tries, then it fails
+    job = Job(ValueError("The app didn't answer within 30 seconds"))
+    with pytest.raises(ValueError, match="hasn't answered"):
+        follow_with(monkeypatch, job)
+    assert len(job.asked) == 12
+
+
+def test_a_job_that_takes_too_long_or_whose_run_is_stopped_is_cancelled(monkeypatch):
+    from labb.server import app_workflows
+    job = Job({"status": "running", "progress": 1}, {"status": "running", "progress": 2}, {"status": "running", "progress": 3},
+              {"status": "running", "progress": 4})
+    with pytest.raises(ValueError, match="longer than 2 minutes"):
+        follow_with(monkeypatch, job, limit=2)
+    assert job.cancelled
+    job = Job({"status": "running", "progress": 1})
+    with pytest.raises(app_workflows.JobStopped):
+        follow_with(monkeypatch, job, stopped=iter([False, True]).__next__)
+    assert job.cancelled
+
+
+@pytest.fixture
+def scraper(monkeypatch):
+    """The app's server: POST /api/scrape starts a job, which is done at the third look"""
+    looks = []
+
+    def request(method, url, headers=None, timeout=None, json=None, **kwargs):
+        path = url.split(":8080", 1)[1]
+        if path == "/api/scrape":
+            return httpx.Response(202, json={"id": 7}, headers={"Location": "/api/jobs/7"}, request=httpx.Request(method, url))
+        looks.append(path)
+        if len(looks) < 3:
+            return httpx.Response(200, json={"status": "running", "progress": f"{len(looks) * 40} articles",
+                                             "message": "Reading telegrafi"}, request=httpx.Request(method, url))
+        return httpx.Response(200, json={"status": "done", "result": {"articles": 88}}, request=httpx.Request(method, url))
+
+    monkeypatch.setattr(httpx, "request", request)
+    return looks
+
+
+def test_a_workflow_runs_as_long_as_the_apps_job_and_shows_its_progress(owner, scraper):
+    user, client = owner
+    steps = [{"key": "trigger", "type": "trigger"},
+             {"key": "scrape", "type": "app", "config": {"method": "POST", "path": "/api/scrape", "follow": True, "poll_seconds": 2}},
+             {"key": "done", "type": "respond", "config": {"value": "{{scrape.articles}}"}}]
+    made = json.loads(mcp(user, "create_workflow", name="Scrape", steps=steps,
+                          connections=[{"source": "trigger", "target": "scrape"}, {"source": "scrape", "target": "done"}]))
+    assert made["problems"] == []
+    run_id = engine.start(store.get_workflow(made["id"]), user["id"], trigger="test", draft=True)
+    import time as clock
+    deadline = clock.monotonic() + 3
+    while clock.monotonic() < deadline:
+        live = engine.view(store.get_run(run_id))
+        scrape = next((s for s in live["steps"] if s["key"] == "scrape"), {})
+        if (scrape.get("input") or {}).get("job"):
+            break
+        clock.sleep(0.1)
+    # Still running, with the job's progress on its step
+    assert live["status"] == "running" and scrape["status"] == "running"
+    assert scrape["input"]["job"]["status_url"] == "/api/jobs/7" and scrape["input"]["job"]["message"] == "Reading telegrafi"
+    # The app's page lists it as running now, at that step, with the job's progress
+    listed = client.get(f"/apps/{APP}/workflow-runs").json()
+    assert [r["id"] for r in listed["live"]] == [run_id] and listed["live"][0]["step"] == "scrape"
+    assert listed["live"][0]["job"]["message"] == "Reading telegrafi"
+    ended = finished(run_id, timeout=20)
+    assert ended["status"] == "done" and ended["result"] == 88 and len(scraper) == 3
+    assert step_of(ended, "scrape")["input"]["job"]["status"] == "done"
+    listed = client.get(f"/apps/{APP}/workflow-runs").json()
+    assert listed["live"] == [] and listed["ended"][0]["id"] == run_id and listed["ended"][0]["status"] == "done"
+
+
+def test_a_job_step_with_nowhere_to_ask_says_so(owner, app_server):
+    user, _ = owner
+    steps = [{"key": "trigger", "type": "trigger"},
+             {"key": "scrape", "type": "app", "config": {"method": "POST", "path": "/api/scrape", "follow": True}}]
+    made = json.loads(mcp(user, "create_workflow", name="Nowhere", steps=steps, connections=[{"source": "trigger", "target": "scrape"}]))
+    ended = finished(engine.start(store.get_workflow(made["id"]), user["id"], trigger="test", draft=True))
+    assert ended["status"] == "failed" and "status_url" in step_of(ended, "scrape")["error"]

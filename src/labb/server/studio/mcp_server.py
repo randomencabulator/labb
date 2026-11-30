@@ -38,6 +38,17 @@ This workflow belongs to an app, so it can work with the app's own server:
 - An "app" step (App request) calls the app's server: {"method": "POST", "path": "/api/…", "body": …}.
   Its output is what the server answers (JSON when it answers JSON). The path starts /api/ and may use
   {{references}}; a body that's one {{reference}} keeps its type, e.g. "{{summary}}".
+- Something that takes long in the app (reading sites, a big import) is a job the step follows: set
+  "follow": true. The workflow then stays running, showing the job's progress, until the job ends; it
+  must not end as soon as the job is started. The app's endpoint starts the job in the background and
+  answers at once with {"status_url": "/api/jobs/<id>"} (or 202 and a Location header); that address
+  answers {"status": "running" | "done" | "failed", "progress": "40 of 120 articles", "message": "Reading
+  telegrafi", "result": {...} (when done), "error": "..." (when failed), "cancel_url": "/api/jobs/<id>/cancel"
+  (optional: labb POSTs it when the run is stopped)}. The step's output is the job's "result". It fails if
+  the job fails, if the app stops, if the status address stops answering, if progress and message don't
+  change for "stalled_minutes" (15), or after "job_minutes" (360); "poll_seconds" (10) is how often it asks.
+  Keep the job's state where the status address can read it (/data or the database), and update its
+  progress as it goes.
 - The app's server starts a published workflow with labb's API (the app's "workflows" access, turned on
   on its page): POST {LABB_URL}/app-api/workflows/<id>/runs with {"inputs": {...}, "wait": 60} and
   "Authorization: Bearer {LABB_API_KEY}", and reads a run with GET /app-api/runs/<id>. Its inputs are

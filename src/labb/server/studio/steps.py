@@ -19,7 +19,7 @@ from labb import chats, llm, skills, usage
 from labb.agent import chat_agent
 from labb.runner import StopOnRequest, run_reply, with_attachments
 from labb.server import agents
-from labb.server.studio import actions, nodes, sandbox
+from labb.server.studio import actions, nodes, sandbox, store
 from labb.server.studio.template import TemplateError, as_text, render, render_text
 from labb.server import limits
 
@@ -67,6 +67,26 @@ class Step:
     stop: threading.Event
     # The app the workflow belongs to, if any: App request steps call it
     app_id: str | None = None
+    # The node it runs, for a step that shows how it goes while it runs (an app's job)
+    node_id: str | None = None
+
+
+# Runs with a step following an app's job right now (run id: how many): that time is the app's, so
+# the engine doesn't count it towards the run's time limit
+_following: dict[str, int] = {}
+_following_lock = threading.Lock()
+
+
+def following(run_id: str) -> bool:
+    with _following_lock:
+        return _following.get(run_id, 0) > 0
+
+
+def _follows(run_id: str, change: int):
+    with _following_lock:
+        _following[run_id] = _following.get(run_id, 0) + change
+        if _following[run_id] <= 0:
+            _following.pop(run_id, None)
 
 
 def chat_model(spec: str | None):
@@ -236,13 +256,44 @@ def app_step(config: dict, context: dict, step: Step) -> Result:
     path = render_text(config.get("path") or "", context).strip()
     body = render(config["body"], context) if not _blank_body(config.get("body")) else None
     timeout = max(1, min(int(_number(config.get("timeout")) or 60), 300))
+    headers = {"X-Labb-Run": step.run_id, "X-Labb-Step": step.key}
     _check_stop(step)
+    sent = {"method": method, "path": path, "body": body}
     try:
-        output = app_workflows.request(step.app_id, step.user_id, method, path, body, timeout,
-                                       headers={"X-Labb-Run": step.run_id, "X-Labb-Step": step.key})
+        output, response = app_workflows.exchange(step.app_id, step.user_id, method, path, body, timeout, headers)
     except ValueError as e:
         raise StepError(str(e)) from e
-    return Result(output, input={"method": method, "path": path, "body": body})
+    if not config.get("follow"):
+        return Result(output, input=sent)
+    status_path = app_workflows.job_address(output, response)
+    if not status_path and str(config.get("status_path") or "").strip():
+        status_path = app_workflows.app_path(render_text(config["status_path"], {**context, "answer": output}).strip())
+    if not status_path:
+        raise StepError("The app didn't say where to ask about the job: answer with status_url (one of its /api/… "
+                        "addresses), or 202 and a Location, or set the step's Status address")
+    job = {"status_url": status_path, "started_at": app_workflows.now(), "status": "running", "answer": output}
+
+    def report(found: dict):
+        job.update(status=found.get("status") or found.get("state"), progress=found.get("progress"),
+                   message=found.get("message"), checked_at=app_workflows.now())
+        if step.node_id:
+            store.save_step(step.run_id, step.node_id, step.key, status="running", input={**sent, "job": job})
+
+    minutes = lambda name, default, most: max(0, min(float(_number(config.get(name)) or default), most))
+    _follows(step.run_id, 1)
+    try:
+        result = app_workflows.follow(
+            step.app_id, step.user_id, status_path, poll_seconds=max(2, minutes("poll_seconds", 10, 300)),
+            stalled_minutes=minutes("stalled_minutes", 0, 1440) if config.get("stalled_minutes") is not None else 15,
+            job_minutes=max(1, minutes("job_minutes", 360, 1440)), stopped=step.stop.is_set, report=report, headers=headers,
+            sleep=lambda seconds: step.stop.wait(seconds))
+    except app_workflows.JobStopped:
+        raise Stopped()
+    except ValueError as e:
+        raise StepError(str(e)) from e
+    finally:
+        _follows(step.run_id, -1)
+    return Result(result, input={**sent, "job": job})
 
 
 def _blank_body(value) -> bool:

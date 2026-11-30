@@ -11,7 +11,10 @@
 The app's chat makes them with the workflow MCP server (studio/mcp_server.py)."""
 
 import json
+import math
 import time
+from datetime import datetime, timezone
+from urllib.parse import urlsplit
 
 import httpx
 from fastapi import APIRouter, Depends, HTTPException
@@ -47,6 +50,12 @@ def request(app_id: str, user_id: str, method: str, path: str, body=None, timeou
             headers: dict | None = None):
     """The answer of the user's app to a request to its /api/…: JSON when it answers JSON, else
     its text. Raises ValueError with what went wrong, said for whoever built the workflow."""
+    return exchange(app_id, user_id, method, path, body, timeout, headers)[0]
+
+
+def exchange(app_id: str, user_id: str, method: str, path: str, body=None, timeout: float = 60,
+             headers: dict | None = None) -> tuple[object, httpx.Response]:
+    """request's answer, with the response it came in (for its status and headers)"""
 
     if method not in nodes.APP_METHODS:
         raise ValueError(f"The method is one of {', '.join(nodes.APP_METHODS)}")
@@ -79,9 +88,116 @@ def request(app_id: str, user_id: str, method: str, path: str, body=None, timeou
     if response.status_code >= 400:
         raise ValueError(f"The app answered {response.status_code} to {method} {path}: {text[:1000]}")
     try:
-        return response.json() if len(response.content) <= MAX_ANSWER else text
+        return (response.json() if len(response.content) <= MAX_ANSWER else text), response
     except ValueError:
-        return text
+        return text, response
+
+
+# --- Following a job the app runs ----------------------------------------------------------
+#
+# A request can start something that takes long in the app's server (reading sites, say). Then the
+# app answers at once with where to ask about it: `status_url` in its JSON (or `job.status_url`), or
+# a 202 with a Location header. That address answers {"status": "running" | "done" | "failed",
+# "progress": …, "message": "…", "result": …, "error": "…"}, and may say `cancel_url`, which labb
+# POSTs when the run is stopped. The step keeps running, and its run with it, until the job ends.
+
+RUNNING = {"queued", "pending", "running", "started", "in_progress", "working", "active", "waiting"}
+DONE = {"done", "succeeded", "success", "completed", "complete", "finished", "ok"}
+FAILED = {"failed", "error", "errored", "cancelled", "canceled", "stopped", "crashed", "aborted"}
+# How long the status address may not answer (while the app still runs) before the step fails
+UNANSWERED_SECONDS = 120
+
+
+class JobStopped(Exception):
+    """The run was stopped while it followed the job"""
+
+
+def app_path(address) -> str | None:
+    """An address the app gave (a path, or a full URL of its own) as one of its /api/… paths"""
+    if not isinstance(address, str) or not address.strip():
+        return None
+    parts = urlsplit(address.strip())
+    path = parts.path + (f"?{parts.query}" if parts.query else "")
+    return path if nodes.APP_PATH.match(path) else None
+
+
+def job_address(answer, response: httpx.Response) -> str | None:
+    """Where the app says to ask about the job it started"""
+    if isinstance(answer, dict):
+        for found in (answer.get("status_url"), (answer.get("job") or {}).get("status_url") if isinstance(answer.get("job"), dict) else None):
+            if path := app_path(found):
+                return path
+    if response.status_code == 202:
+        return app_path(response.headers.get("location"))
+    return None
+
+
+def _status_of(job) -> str:
+    if not isinstance(job, dict):
+        raise ValueError("The job's status address didn't answer JSON: it answers {\"status\": \"running\" | \"done\" | \"failed\", …}")
+    status = str(job.get("status") or job.get("state") or "").strip().lower()
+    if status in RUNNING:
+        return "running"
+    if status in DONE:
+        return "done"
+    if status in FAILED:
+        return "failed"
+    raise ValueError(f"The job's status is {status or 'missing'!r}: it's running, done or failed")
+
+
+def follow(app_id: str, user_id: str, status_path: str, *, poll_seconds: float, stalled_minutes: float, job_minutes: float,
+           stopped, report, headers: dict | None = None, sleep=time.sleep, clock=time.monotonic):
+    """Ask the app how the job goes until it ends: its result when it's done; ValueError when it fails,
+    stalls, takes too long, or the app stops answering; JobStopped (after cancelling it, if the app
+    can) when `stopped()` says the run was stopped. `report(job)` gets each answer, to show it."""
+    started = clock()
+    last_change, last_seen, failures, cancel = started, None, 0, None
+    allowed_failures = max(3, math.ceil(UNANSWERED_SECONDS / poll_seconds))
+
+    def cancelled(why: Exception):
+        if cancel:
+            try:
+                exchange(app_id, user_id, "POST", cancel, None, 30, headers)
+            except ValueError:
+                pass
+        raise why
+
+    while True:
+        if stopped():
+            cancelled(JobStopped())
+        try:
+            job, _ = exchange(app_id, user_id, "GET", status_path, None, min(60, max(10, poll_seconds * 3)), headers)
+            failures = 0
+        except ValueError as e:
+            if " 404 " in str(e) or "answered 404" in str(e):
+                raise ValueError(f"The app doesn't know the job any more ({status_path} answered 404): did it restart?")
+            app = app_tools.owned(app_id, user_id) or {}
+            if app.get("status") not in ("running", None) or app.get("detail"):
+                raise ValueError(f"The app stopped while the job ran ({app.get('detail') or app.get('status')}): look at its logs")
+            failures += 1
+            if failures >= allowed_failures:
+                raise ValueError(f"The job's status address hasn't answered for {UNANSWERED_SECONDS // 60} minutes: {e}")
+            sleep(poll_seconds)
+            continue
+        status = _status_of(job)
+        cancel = app_path(job.get("cancel_url")) or cancel
+        report(job)
+        if status == "done":
+            return job["result"] if "result" in job else job
+        if status == "failed":
+            raise ValueError(f"The job failed: {job.get('error') or job.get('message') or 'the app said so'}")
+        seen = json.dumps([job.get("progress"), job.get("message")], default=str)
+        if seen != last_seen:
+            last_seen, last_change = seen, clock()
+        elif stalled_minutes and clock() - last_change > stalled_minutes * 60:
+            cancelled(ValueError(f"The job has shown no progress for {stalled_minutes:g} minutes: it looks stuck"))
+        if clock() - started > job_minutes * 60:
+            cancelled(ValueError(f"The job took longer than {job_minutes:g} minutes"))
+        sleep(poll_seconds)
+
+
+def now() -> str:
+    return datetime.now(timezone.utc).isoformat(timespec="seconds")
 
 
 # --- The app's server starting them (/app-api) -----------------------------------------
@@ -111,7 +227,9 @@ def run_view(run: dict) -> dict:
     """A run as an app sees it: how it went, its result, and each step's output or error"""
     return {"id": run["id"], "workflow_id": run["workflow_id"], "status": run["status"], "result": run.get("result"),
             "error": run.get("error"), "queued_at": run.get("queued_at"), "finished_at": run.get("finished_at"),
-            "steps": [{"key": s["key"], "status": s["status"], "output": s.get("output"), "error": s.get("error")}
+            "steps": [{"key": s["key"], "status": s["status"], "output": s.get("output"), "error": s.get("error"),
+                       # A job in the app the step follows: how it was going at the last look
+                       **({"job": s["input"]["job"]} if isinstance(s.get("input"), dict) and s["input"].get("job") else {})}
                       for s in store.steps(run["id"])]}
 
 
@@ -182,6 +300,33 @@ def summary(workflow: dict) -> dict:
 def list_on_page(app_id: str, user: dict = Depends(current_user)):
     owned_app(app_id, user)
     return [summary(w) for w in store.app_workflows(user["id"], app_id)]
+
+
+LIVE = ("queued", "running", "waiting")
+
+
+def run_summary(run: dict, workflow: dict) -> dict:
+    """A run as the app's page lists it: where it is now, and the job it follows, if any"""
+    labels = {n["id"]: n.get("label") or n["key"] for n in (run.get("definition") or {}).get("nodes", [])}
+    current = next((s for s in store.steps(run["id"]) if s["status"] in ("running", "waiting")), None)
+    job = (current.get("input") or {}).get("job") if current and isinstance(current.get("input"), dict) else None
+    return {"id": run["id"], "workflow_id": workflow["id"], "workflow": workflow["name"], "status": run["status"],
+            "trigger": run["trigger"], "queued_at": run["queued_at"], "started_at": run.get("started_at"),
+            "finished_at": run.get("finished_at"), "error": run.get("error"),
+            "step": labels.get(current["node_id"], current["key"]) if current else None,
+            "job": {k: job.get(k) for k in ("status", "progress", "message", "started_at", "checked_at")} if job else None}
+
+
+@page.get("/{app_id}/workflow-runs")
+def runs_on_page(app_id: str, user: dict = Depends(current_user)):
+    """The app's workflows' runs: those going now, and the last few that ended"""
+    owned_app(app_id, user)
+    live, ended = [], []
+    for workflow in store.app_workflows(user["id"], app_id):
+        for run in store.list_runs(workflow["id"], limit=20):
+            (live if run["status"] in LIVE else ended).append(run_summary(run, workflow))
+    ended.sort(key=lambda r: r["finished_at"] or r["queued_at"], reverse=True)
+    return {"live": sorted(live, key=lambda r: r["queued_at"]), "ended": ended[:10]}
 
 
 @page.post("/{app_id}/workflows", status_code=201)

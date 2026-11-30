@@ -2115,3 +2115,11 @@ body.resizing-x iframe, body.resizing-y iframe { pointer-events: none; }
 .github-state.open { color: var(--ok, #2e7d32); }
 .github-state.merged { color: var(--accent); }
 .github-pr { display: grid; gap: 6px; margin-top: 10px; max-width: 720px; }
+/* An app's workflows' runs (AppWorkflows.tsx): those going now, with the job they follow */
+.app-runs { margin: 4px 0 10px; }
+.app-runs h4 { margin: 6px 0; font-size: 13px; }
+.app-run-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 4px; }
+.app-run { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; font-size: 13px; }
+.app-run.live { padding: 6px 8px; border: 1px solid var(--border); border-radius: 6px; position: relative; overflow: hidden; }
+.app-run.live > .run-now-bar { position: absolute; left: 0; top: 0; bottom: 0; width: 3px; }
+.app-run-job { flex-basis: 100%; }

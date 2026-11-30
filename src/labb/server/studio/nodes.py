@@ -130,6 +130,18 @@ CATALOG: dict[str, dict] = {
             field("body", "Body", "template", rows=5,
                   help="Sent as JSON (a setting that's one {{reference}} keeps its type); empty sends none. " + TEMPLATE_HELP),
             field("timeout", "Time limit (seconds)", "number", default=60, min=1, max=300),
+            field("follow", "Follow the job", "boolean", default=False,
+                  help="For a request that starts something long in the app (reading sites, say): the step keeps "
+                       "running, and its run with it, until the job ends, showing its progress. The app answers with "
+                       "status_url (or 202 and a Location), which answers {\"status\": \"running\" | \"done\" | "
+                       "\"failed\", \"progress\", \"message\", \"result\"}."),
+            field("status_path", "Status address", "template", show={"follow": True},
+                  help="Where to ask how it's going, if the app's answer doesn't say: e.g. /api/jobs/{{answer.id}}."),
+            field("poll_seconds", "Ask every (seconds)", "number", default=10, min=2, max=300, show={"follow": True}),
+            field("stalled_minutes", "Stuck after (minutes)", "number", default=15, min=0, max=1440, show={"follow": True},
+                  help="Fail when its progress and message haven't changed this long; 0: never."),
+            field("job_minutes", "Job time limit (minutes)", "number", default=360, min=1, max=1440, show={"follow": True},
+                  help="It doesn't count towards the run's own time limit."),
         ],
     },
     "python": {

@@ -1,6 +1,6 @@
 // A run as it goes: each step's status, input and output; approvals; stopping and running again
 import { type FormEvent, useEffect, useRef, useState } from "react";
-import { type Definition, type Run, type StepState, studio } from "../../studioApi";
+import { type AppJob, type Definition, type Run, type StepState, jobText, studio } from "../../studioApi";
 import { toast } from "../Toaster";
 import { StepIcon } from "../Icons";
 import { moment } from "../../format";
@@ -275,7 +275,14 @@ export function RunPanel({ runId, onClose, onBack, onSteps, onOpenRun, onOpenCha
         <div className="run-now">
           <span className="run-now-bar" aria-hidden />
           {current ? (
-            <>{current.state!.status === "waiting" ? "Waiting at" : "Now at"} <b>{current.node.label || current.node.key}</b></>
+            <>
+              {current.state!.status === "waiting" ? "Waiting at" : "Now at"} <b>{current.node.label || current.node.key}</b>
+              {(() => {
+                // An App request following a job in the app: what the job said last
+                const job = (current.state!.input as { job?: AppJob } | null)?.job;
+                return job ? <span className="run-job"> · job {job.status ?? "running"}{jobText(job) ? `: ${jobText(job)}` : ""}</span> : null;
+              })()}
+            </>
           ) : run.status === "queued" ? "Queued: it starts in a moment" : "Working…"}
         </div>
       )}

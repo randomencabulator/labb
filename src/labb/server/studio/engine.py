@@ -210,7 +210,7 @@ def execute(run_id: str) -> dict | None:
     def run_node(nid: str, context: dict, attempt_from: int):
         node = by_id[nid]
         retries = max(0, min(int(node.get("retries") or 0), limits.get("workflow_retries")))
-        step = Step(run_id, run["user_id"], name, node["key"], stop, workflow.get("app_id") if workflow else None)
+        step = Step(run_id, run["user_id"], name, node["key"], stop, workflow.get("app_id") if workflow else None, nid)
         for attempt in range(attempt_from, retries + 1):
             try:
                 return steps.run(node, context, step), attempt
@@ -220,6 +220,7 @@ def execute(run_id: str) -> dict | None:
                 time.sleep(min(2 ** attempt, 10))
 
     running: dict = {}
+    tick = time.monotonic()
     with ThreadPoolExecutor(limits.get("workflow_parallel"), thread_name_prefix=f"run-{run_id[:6]}") as pool:
         while True:
             changed = True
@@ -247,6 +248,11 @@ def execute(run_id: str) -> dict | None:
             if not running:
                 break
             done, _ = wait(list(running), timeout=1, return_when=FIRST_COMPLETED)
+            # Time a step spends following an app's job is the app's: the run's clock waits (the step has its own limit)
+            now_tick = time.monotonic()
+            if steps.following(run_id):
+                deadline += now_tick - tick
+            tick = now_tick
             if time.monotonic() > deadline and not timed_out:
                 timed_out = True
                 failure = failure or f"Took longer than {minutes} minutes"
