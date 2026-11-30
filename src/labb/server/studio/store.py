@@ -126,6 +126,14 @@ def app_workflows(user_id: str, app_id: str) -> list[dict]:
     return [_workflow(row, user_id) for row in rows]
 
 
+def unlink_app(user_id: str, app_id: str) -> int:
+    """This user's workflows of an app that's gone become plain ones; how many there were"""
+
+    with lock, conn:
+        return conn.execute("UPDATE workflows SET app_id = NULL, updated_at = ? WHERE user_id = ? AND app_id = ?",
+                            (now(), user_id, app_id)).rowcount
+
+
 def count_workflows(user_id: str) -> int:
     with lock:
         return conn.execute("SELECT COUNT(*) FROM workflows WHERE user_id = ?", (user_id,)).fetchone()[0]

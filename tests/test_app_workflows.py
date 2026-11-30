@@ -184,3 +184,30 @@ def test_the_apps_server_runs_its_published_workflows(owner, app_server):
     assert other.get("/app-api/workflows").json() == []
     assert other.post(f"/app-api/workflows/{made['id']}/runs", json={}).status_code == 404
     assert other.get(f"/app-api/runs/{ran.json()['id']}").status_code == 404
+
+
+@pytest.fixture
+def spawner_deletes(monkeypatch):
+    """The spawner, removing the app when asked"""
+    from labb.server import apps
+    monkeypatch.setattr(apps, "SPAWNER_URL", "http://spawner:4100")
+    monkeypatch.setattr(apps, "client", httpx.AsyncClient(transport=httpx.MockTransport(lambda request: httpx.Response(204))))
+
+
+@pytest.mark.parametrize("choice", ["delete", "keep", None])
+def test_removing_the_app_deletes_or_keeps_its_workflows_as_asked(owner, app_server, spawner_deletes, choice):
+    user, client = owner
+    mine = json.loads(mcp(user, "create_workflow", name="Save items", steps=STEPS, connections=CONNECTIONS))["id"]
+    loose = client.post("/studio/workflows", json={"name": "Not the app's"}).json()["id"]
+    run = engine.start(store.get_workflow(mine), user["id"], trigger="test", inputs={"title": "x"}, draft=True)
+    finished(run)
+    removed = client.delete(f"/apps/{APP}" + (f"?workflows={choice}" if choice else ""))
+    assert removed.status_code == 204
+    if choice == "delete":
+        assert store.get_workflow(mine) is None and store.get_run(run) is None
+    else:
+        # Kept (also when not said): a plain workflow now, whose App request step needs an app
+        kept = client.get(f"/studio/workflows/{mine}").json()
+        assert kept["app_id"] is None and any("app's workflows" in p["message"] for p in kept["problems"])
+    assert store.get_workflow(loose) is not None
+    assert client.delete(f"/apps/{APP}?workflows=everything").status_code == 422

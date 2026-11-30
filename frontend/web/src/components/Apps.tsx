@@ -53,6 +53,7 @@ import { moment } from "../format";
 import { Link, navigate, pathOf } from "../router";
 import { AppChat } from "./AppChat";
 import { AppWorkflows } from "./AppWorkflows";
+import { studio } from "../studioApi";
 import {
   ChatsIcon,
   ChevronDownIcon,
@@ -1194,6 +1195,49 @@ function chatShown() {
 }
 
 /** One app, filling the page: what it serves, in a frame, from its own port; its controls, files, builds and logs */
+/** Removing an app: it can't be undone, and its workflows go with it or stay, as the person says */
+function RemoveAppDialog({ name, workflows, onCancel, onRemove }: {
+  name: string;
+  workflows: number;
+  onCancel: () => void;
+  onRemove: (workflows: "keep" | "delete") => Promise<void>;
+}) {
+  const [busy, setBusy] = useState(false);
+  const go = (choice: "keep" | "delete") => {
+    setBusy(true);
+    onRemove(choice).finally(() => setBusy(false));
+  };
+  const plural = workflows === 1 ? "workflow" : "workflows";
+  return (
+    <div className="modal-backdrop" onClick={busy ? undefined : onCancel}>
+      <div className="modal remove-app" role="dialog" aria-modal="true" aria-label={`Remove ${name}`} onClick={e => e.stopPropagation()}>
+        <h3>Remove {name}?</h3>
+        <p>Its container, its files, its history and its data go. It can't be undone.</p>
+        {workflows > 0 && (
+          <p>
+            It has <b>{workflows} {plural}</b>. Remove {workflows === 1 ? "it" : "them"} too, or keep {workflows === 1 ? "it" : "them"} in
+            Studio as {workflows === 1 ? "a plain workflow" : "plain workflows"}? Kept ones can't use App request steps any more,
+            since there's no app to call.
+          </p>
+        )}
+        <div className="row remove-app-actions">
+          <button type="button" onClick={onCancel} disabled={busy} autoFocus>Cancel</button>
+          {workflows > 0 ? (
+            <>
+              <button type="button" onClick={() => go("keep")} disabled={busy}>Remove the app, keep the {plural}</button>
+              <button type="button" className="danger" onClick={() => go("delete")} disabled={busy}>
+                Remove the app and its {plural}
+              </button>
+            </>
+          ) : (
+            <button type="button" className="danger" onClick={() => go("keep")} disabled={busy}>Remove</button>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}
+
 export function AppView({ id }: { id: string }) {
   const [app, setApp] = useState<App | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -1318,12 +1362,25 @@ export function AppView({ id }: { id: string }) {
     }
   };
 
+  // Removing it asks first, and what to do with its workflows when it has some
+  const [removing, setRemoving] = useState<{ workflows: number } | null>(null);
   const remove = async () => {
-    if (!app || !window.confirm(`Remove ${app.name}? Its container, its files, its history and its data go.`)) return;
+    if (!app) return;
+    let workflows = 0;
     try {
-      await deleteApp(app.id);
+      workflows = (await studio.appWorkflows(app.id)).length;
+    } catch {
+      // Without the list it still asks, as for an app with none
+    }
+    setRemoving({ workflows });
+  };
+  const removeNow = async (workflows: "keep" | "delete") => {
+    if (!app) return;
+    try {
+      await deleteApp(app.id, workflows);
       navigate("/apps", { replace: true });
     } catch (e) {
+      setRemoving(null);
       toast((e as Error).message);
     }
   };
@@ -1340,6 +1397,9 @@ export function AppView({ id }: { id: string }) {
 
   return (
     <div className="app-view">
+      {removing && app && (
+        <RemoveAppDialog name={app.name} workflows={removing.workflows} onCancel={() => setRemoving(null)} onRemove={removeNow} />
+      )}
       <div className="app-bar">
         <Link to="/apps" className="button icon-text" title="All your apps">
           ← Apps

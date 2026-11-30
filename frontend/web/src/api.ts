@@ -1592,7 +1592,9 @@ export const setAppUserDisabled = (id: string, user: string, disabled: boolean) 
 export const removeAppUser = (id: string, user: string) =>
   api<void>(`/apps/${encodeURIComponent(id)}/users/${encodeURIComponent(user)}`, { method: "DELETE" });
 export const newAppLabbKey = (id: string) => api<AppLabb>(`/apps/${encodeURIComponent(id)}/labb/key`, { method: "POST" });
-export const deleteApp = (id: string) => api<void>(`/apps/${encodeURIComponent(id)}`, { method: "DELETE" });
+/** Remove an app; its workflows go too ("delete") or stay in Studio as plain workflows ("keep") */
+export const deleteApp = (id: string, workflows: "keep" | "delete" = "keep") =>
+  api<void>(`/apps/${encodeURIComponent(id)}?workflows=${workflows}`, { method: "DELETE" });
 export const changeApp = (id: string, action: "stop" | "start" | "restart") =>
   api<App>(`/apps/${encodeURIComponent(id)}/${action}`, { method: "POST" });
 /** The end of what the app wrote, with Docker's timestamps */

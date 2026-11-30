@@ -192,6 +192,18 @@ def make_on_page(app_id: str, body: NewWorkflow, user: dict = Depends(current_us
     return summary(store.get_workflow(workflow_id, user["id"]))
 
 
+def app_deleted(user_id: str, app_id: str, delete: bool) -> int:
+    """The app is gone: its workflows go too (their runs stopped), or stay as plain workflows,
+    whose App request steps then say they need an app. How many there were."""
+    if not delete:
+        return store.unlink_app(user_id, app_id)
+    gone = store.app_workflows(user_id, app_id)
+    for workflow in gone:
+        for run_id in store.delete_workflow(workflow["id"]):
+            engine.stop(run_id)
+    return len(gone)
+
+
 def make(user_id: str, app_id: str, name: str, description: str, definition: dict, emoji: str = "⚙️") -> str:
     """A workflow of the app's (the caller checked the app is the user's)"""
     if store.count_workflows(user_id) >= (most := limits.get("workflows_per_person")):

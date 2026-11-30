@@ -2099,3 +2099,7 @@ body.resizing-x iframe, body.resizing-y iframe { pointer-events: none; }
 .app-workflow-open > .app-workflow-bar { padding: 4px 12px; border-bottom: 1px solid var(--border); }
 .app-workflow-list { list-style: none; margin: 8px 0 0; padding: 0; display: grid; gap: 6px; }
 .app-workflow-row { display: flex; align-items: center; gap: 10px; width: 100%; text-align: left; padding: 8px 10px; }
+/* Removing an app (Apps.tsx's RemoveAppDialog) */
+.modal.remove-app { width: min(520px, 100%); padding: 18px 20px; display: block; }
+.modal.remove-app h3 { margin: 0 0 8px; }
+.remove-app-actions { justify-content: flex-end; flex-wrap: wrap; gap: 8px; margin-top: 14px; }
