@@ -448,8 +448,13 @@ CADDY = "caddy:2.10.2-alpine"
 
 
 def caddyfile(spa: bool) -> str:
+    """A website's server: clean addresses find their page (/about: about.html or about/index.html, as a
+    Next.js export writes them), a single-page app gets index.html for the rest, and the site's own
+    404.html answers what isn't there"""
+    fallback = " /index.html" if spa else ""
     return ("{\n\tadmin off\n\tauto_https off\n\tpersist_config off\n}\n\n:{$PORT:8080} {\n\troot * /srv\n\tencode gzip\n"
-            + ("\ttry_files {path} {path}/ /index.html\n" if spa else "") + "\tfile_server\n}\n")
+            f"\ttry_files {{path}} {{path}}.html {{path}}/index.html{fallback}\n\tfile_server\n"
+            "\thandle_errors 404 {\n\t\trewrite * /404.html\n\t\tfile_server\n\t}\n}\n")
 
 
 def dockerfile_for(kind: str, folder: str = ".", spa: bool = False, start: str = "", build: str = "") -> dict[str, str]:
