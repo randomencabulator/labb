@@ -49,8 +49,24 @@ def utcnow() -> str:
 
 # --- Starting ------------------------------------------------------------------------
 
-def coerce_inputs(definition: dict, given: dict) -> dict:
-    """The Start step's inputs from what was given: defaults filled in, types checked"""
+def usable_models(user_id: str) -> list[str]:
+    """The models this person may pick (as /models lists them): what a Model input may be"""
+    from labb import llm
+    from labb.server import auth, providers
+
+    user = auth.get_user(user_id)
+    found = []
+    for spec in providers.offered(user["role"] if user else "member"):
+        try:
+            found.append(llm.load(spec).spec)
+        except ValueError:
+            pass
+    return found
+
+
+def coerce_inputs(definition: dict, given: dict, user_id: str | None = None) -> dict:
+    """The Start step's inputs from what was given: defaults filled in, types checked (a Model
+    input: one of the models the run's owner may pick, or empty for the default)"""
 
     trigger = nodes.trigger_of(definition) or {}
     values = {}
@@ -70,6 +86,10 @@ def coerce_inputs(definition: dict, given: dict) -> dict:
                 raise RunError(f"{spec.get('label') or name} is a number")
         elif kind == "boolean":
             value = value if isinstance(value, bool) else str(value).strip().lower() in ("1", "true", "yes", "on")
+        elif kind == "model":
+            value = str(value).strip()
+            if user_id is not None and value not in (usable := usable_models(user_id)):
+                raise RunError(f"{spec.get('label') or name} is a model you can use: one of {', '.join(usable) or 'none'}")
         else:
             value = str(value)
         values[name] = value
@@ -124,7 +144,7 @@ def start(workflow: dict, user_id: str, *, trigger: str, inputs: dict | None = N
         raise RunError(f"{workflow['name']} can't run yet: {problems[0]['message']}")
     if store.active_runs(user_id) >= (most := limits.get("workflow_active")):
         raise RunError(f"You have {most} runs going already; wait for one to end")
-    values = {**coerce_inputs(definition, inputs or {}), **(extra or {})}
+    values = {**coerce_inputs(definition, inputs or {}, user_id), **(extra or {})}
     run_id = store.insert_run(workflow["id"], user_id, version, definition, trigger, values)
     submit(run_id, quiet=quiet)
     return run_id

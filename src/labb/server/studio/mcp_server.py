@@ -61,6 +61,10 @@ This workflow belongs to an app, so it can work with the app's own server:
   on its page): POST {LABB_URL}/app-api/workflows/<id>/runs with {"inputs": {...}, "wait": 60} and
   "Authorization: Bearer {LABB_API_KEY}", and reads a run with GET /app-api/runs/<id>. Its inputs are
   the Start step's inputs, by name; the run's "result" is its Result step's value.
+- When the app should pick the model a step uses (per run), give the Start step an input of type "model"
+  (e.g. {"name": "model", "type": "model"}) and set the step's "model" to "{{trigger.model}}". The app
+  passes "provider:model" in that input (empty: the default model); GET /app-api/workflows lists, for
+  each Model input, its "options": the models it may be. Anything else is refused when the run starts.
 
 Build it in small steps: create_workflow with the steps you need, read the problems it gives back and
 fix them with edit_workflow, test it with run_workflow (the draft), then publish_workflow so the app can

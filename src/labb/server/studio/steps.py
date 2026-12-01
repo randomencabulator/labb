@@ -102,6 +102,9 @@ def run(node: dict, context: dict, step: Step) -> Result | Pause:
     except KeyError:
         raise StepError(f"There's no kind of step called {kind}")
     try:
+        if isinstance(config.get("model"), str) and "{{" in config["model"]:
+            # From a Model input (checked when the run started): empty is the default model
+            config = {**config, "model": render_text(config["model"], context).strip() or None}
         return runner(config, context, step)
     except (TemplateError, actions.ActionError, sandbox.SandboxError) as e:
         raise StepError(str(e)) from e

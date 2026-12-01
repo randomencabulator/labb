@@ -312,16 +312,23 @@ class StartRun(BaseModel):
     wait: int = Field(0, ge=0, le=MAX_WAIT)
 
 
-def inputs_of(definition: dict) -> list[dict]:
+def inputs_of(definition: dict, user_id: str | None = None) -> list[dict]:
+    """The Start step's inputs; a Model input with the models it may be (the owner's), for the app to pick from"""
     trigger = nodes.trigger_of(definition) or {}
-    return [{k: i.get(k) for k in ("name", "label", "type", "required")} for i in (trigger.get("config") or {}).get("inputs") or []]
+    found = []
+    for i in (trigger.get("config") or {}).get("inputs") or []:
+        item = {k: i.get(k) for k in ("name", "label", "type", "required")}
+        if i.get("type") == "model" and user_id:
+            item["options"] = engine.usable_models(user_id)
+        found.append(item)
+    return found
 
 
 def listed(workflow: dict) -> dict:
     published = store.get_version(workflow["id"], workflow["published_version"]) if workflow["published_version"] else None
     return {"id": workflow["id"], "name": workflow["name"], "description": workflow["description"],
             "published": published is not None, "enabled": workflow["enabled"],
-            "inputs": inputs_of(published or workflow["draft"])}
+            "inputs": inputs_of(published or workflow["draft"], workflow.get("owner_id"))}
 
 
 def run_view(run: dict) -> dict:

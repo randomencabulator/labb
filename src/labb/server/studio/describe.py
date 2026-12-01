@@ -89,7 +89,8 @@ def _kind_text(f: dict, choices: Choices) -> str:
         "number": "a number" + (f" from {f['min']} to {f['max']}" if "min" in f and "max" in f else ""),
         "boolean": "true or false",
         "model": 'leave it out for the default model; only if the description asks for a model: one of ' + (
-            ", ".join(f'"{m}"' for m in choices.models) or "none"),
+            ", ".join(f'"{m}"' for m in choices.models) or "none") + '; or, when whoever starts the run picks it, '
+            '"{{trigger.<input>}}" naming a Start input of type "model"',
         "agent": 'leave it out for labb, the default assistant; otherwise the id of one of the agents below',
         "skill": "the name of one of the skills below",
         "tool": "one of the tools below",
@@ -252,6 +253,9 @@ def _by_id_or_name(value, items: list[dict], id_key: str = "id") -> str | None:
 def _model(value, choices: Choices) -> str | None:
     if not isinstance(value, str) or _word(value) in DEFAULTS:
         return None
+    # The run picks it: a Model input of the Start step
+    if nodes.MODEL_INPUT.fullmatch(value.strip()):
+        return value.strip()
     if value in choices.models:
         return value
     # "gpt-4o" for "openai:gpt-4o", a different case

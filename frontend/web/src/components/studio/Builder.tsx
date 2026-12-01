@@ -690,7 +690,7 @@ function BuilderView({ id, catalog, agents, models, skills, actions, onBack, onO
           ) : panel === "start" ? (
             <div className="inspector">
               <h3>{runDraft ? "Test the draft" : `Run v${workflow.published_version}`}</h3>
-              <RunForm definition={definition} busy={starting} label={runDraft ? "Test run" : "Run"}
+              <RunForm definition={definition} busy={starting} label={runDraft ? "Test run" : "Run"} models={models}
                 onStart={startRun} onCancel={() => setPanel(runId ? "runs" : "settings")} />
             </div>
           ) : panel === "runs" && runId ? (

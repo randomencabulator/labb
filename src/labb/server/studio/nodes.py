@@ -25,7 +25,9 @@ TRIGGER_KEY = "trigger"
 BUILT_IN = {"trigger", "run", "now"}
 LOOP_NAMES = {"item", "index"}
 EVENTS = {"document.added": "A document is added"}
-INPUT_TYPES = ("text", "long_text", "number", "boolean")
+INPUT_TYPES = ("text", "long_text", "number", "boolean", "model")
+# A step's Model taken from a Model input of the Start step: whoever starts the run (an app too) picks it
+MODEL_INPUT = re.compile(r"\{\{\s*trigger\.([a-z][a-z0-9_]*)\s*\}\}")
 OPERATORS = {
     "equals": "is", "not_equals": "isn't", "contains": "contains", "not_contains": "doesn't contain",
     "starts_with": "starts with", "empty": "is empty", "not_empty": "isn't empty",
@@ -426,6 +428,14 @@ def check(definition: dict, lookups: "Lookups | None" = None) -> list[dict]:
                 say(nid, "Secrets are only for HTTP actions, which fill them in themselves")
             else:
                 say(nid, f"{{{{{name}}}}}: there's no step called {name}")
+        model = (node.get("config") or {}).get("model")
+        if isinstance(model, str) and "{{" in model:
+            found = MODEL_INPUT.fullmatch(model.strip())
+            inputs = {i.get("name"): i for i in ((triggers[0].get("config") or {}).get("inputs") or [])} if triggers else {}
+            if not found:
+                say(nid, "A step's model is one model, or {{trigger.<input>}}: a Model input of the Start step")
+            elif found.group(1) in inputs and inputs[found.group(1)].get("type") != "model":
+                say(nid, f"The input {found.group(1)} picks the model, so make it a Model input")
         for path in references(settings):
             if path.startswith("trigger.") and triggers:
                 wanted = path.split(".")[1]
@@ -537,6 +547,6 @@ class Lookups:
         if kind == "python" and not self.sandbox:
             say(nid, "Python steps need the sandbox, which this server doesn't have (SANDBOX_URL)")
         model = config.get("model")
-        if model and ":" not in model:
+        if model and ":" not in model and "{{" not in model:
             say(nid, f'"{model}" isn\'t "<provider>:<model>"')
 
