@@ -116,9 +116,15 @@ NETWORK = os.getenv("APP_NETWORK", "")
 # Apps' ports, one each, first to last
 FIRST_PORT = int(os.getenv("APP_PORT_FIRST", "9100"))
 LAST_PORT = int(os.getenv("APP_PORT_LAST", "9199"))
-# Whether containers are published on their ports: yes, unless Caddy has them (https)
+# Whether containers are published on their ports: yes, unless Caddy has them (https), or apps have a
+# name each (APP_PUBLIC_URL with {app}): the app router reaches them on the apps' network, and a port
+# of their own would get around labb's sign-in for those behind it. APP_PUBLISH=1 or 0 says.
 _profiles = [p.strip() for p in os.getenv("LABB_PROFILES", "").split(",")]
-PUBLISH = os.getenv("APP_PUBLISH", "0" if "https" in _profiles else "1").strip().lower() not in ("0", "false", "no", "")
+_publish = os.getenv("APP_PUBLISH", "").strip().lower()
+if _publish in ("", "auto"):
+    PUBLISH = "https" not in _profiles and "{app}" not in os.getenv("APP_PUBLIC_URL", "")
+else:
+    PUBLISH = _publish not in ("0", "false", "no")
 # The address they're published on: 0.0.0.0 for the network, 127.0.0.1 for this machine only
 BIND = os.getenv("APP_BIND", "0.0.0.0")
 # Without a network: where the server finds a published app

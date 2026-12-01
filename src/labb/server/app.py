@@ -44,7 +44,7 @@ from labb import skills
 from labb.server import agents
 from labb.server import agents_routes
 from labb.server import defaults, defaults_routes
-from labb.server import app_keys, app_tester, app_tools, app_workflows, apps_routes, artifact_tools, artifacts_routes, github_apps
+from labb.server import app_access, app_keys, app_tester, app_tools, app_workflows, apps_routes, artifact_tools, artifacts_routes, github_apps
 from labb.server import auth_routes
 from labb.server import browser_routes, browser_sites
 from labb.server import connections
@@ -214,6 +214,7 @@ app.include_router(pcs_routes.router)
 app.include_router(notes_routes.router)
 app.include_router(app_workflows.page)
 app.include_router(github_apps.router)
+app.include_router(app_access.router)
 app.include_router(apps_routes.router)
 app.include_router(app_tester.router)
 app.include_router(app_keys.router)

@@ -208,8 +208,11 @@ services:
       APP_PORT_LAST: ${APP_PORT_LAST:-9199}
       # Where apps' ports are published: 127.0.0.1 for this machine only
       APP_BIND: ${APP_BIND:-0.0.0.0}
-      # With the https profile, Caddy has apps' ports, so the containers aren't published on them
+      # With the https profile, Caddy has apps' ports, so the containers aren't published on them;
+      # nor with apps at a name each (APP_PUBLIC_URL), through the app router. APP_PUBLISH=1/0 says.
       LABB_PROFILES: ${COMPOSE_PROFILES:-}
+      APP_PUBLIC_URL: ${APP_PUBLIC_URL:-}
+      APP_PUBLISH: ${APP_PUBLISH:-auto}
       # Stop apps unused this many minutes (0: never); opening one starts it again
       APP_IDLE_MINUTES: ${APP_IDLE_MINUTES:-0}
       # Apps on this server in all (0: as many as there are ports); 10 per person either way

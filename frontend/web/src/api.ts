@@ -1574,6 +1574,13 @@ export const appLabb = (id: string) => api<AppLabb>(`/apps/${encodeURIComponent(
 /** What it may use; the first time it gets a key (and restarts), none and its key goes */
 export const setAppLabb = (id: string, scopes: string[]) =>
   api<AppLabb>(`/apps/${encodeURIComponent(id)}/labb`, { method: "PUT", ...json({ scopes }) });
+// Who may open an app: anyone, anyone with an account on this labb, or only its owner (labb's
+// sign-in in front of it, where apps have a name each)
+export type AppAccessMode = "anyone" | "labb" | "owner";
+export type AppAccess = { mode: AppAccessMode; modes: { name: AppAccessMode; label: string }[]; available: boolean };
+export const appAccess = (id: string) => api<AppAccess>(`/apps/${encodeURIComponent(id)}/access`);
+export const setAppAccess = (id: string, mode: AppAccessMode) =>
+  api<AppAccess>(`/apps/${encodeURIComponent(id)}/access`, { method: "PUT", ...json({ mode, origin: window.location.origin }) });
 // Its versions: one is saved at each build; `unsaved` is the files changed since the last
 export type AppVersion = { id: string; message: string; at: string; files: string[] };
 export const appVersions = (id: string) => api<{ versions: AppVersion[]; unsaved: string[] }>(`/apps/${encodeURIComponent(id)}/versions`);

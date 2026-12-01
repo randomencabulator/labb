@@ -10,19 +10,42 @@
 }
 
 :8080 {
-	# labb's session cookie is never an app's to see (it's host-only, so this is in case it isn't)
+	# labb's session cookie, and an app's own sign-in (labb_app, see below), are never an app's to see
 	@api header_regexp app Host ^([0-9a-f]{12})-api\.
 	handle @api {
 		reverse_proxy labb-app-{re.app.1}-api:8080 {
-			header_up Cookie "(__Host-)?labb_session=[^;]*;?\s*" ""
+			header_up Cookie "(__Host-)?labb_(session|app)=[^;]*;?\s*" ""
 		}
 	}
 
+	# An app may be behind labb's sign-in (src/labb/server/app_access.py): labb is asked about each
+	# request first. In a route, so it all happens in this order.
 	@app header_regexp app Host ^([0-9a-f]{12})\.
 	handle @app {
-		reverse_proxy labb-app-{re.app.1}:8080 {
-			header_up Cookie "(__Host-)?labb_session=[^;]*;?\s*" ""
-			flush_interval -1
+		route {
+			# Who it is comes from labb alone
+			request_header -X-Labb-User
+			request_header -X-Labb-User-Id
+			request_header -X-Labb-App
+
+			# labb's sign-in hand-off and /__labb/me, answered by labb on the app's name
+			handle /__labb/* {
+				reverse_proxy labb-web:8000 {
+					header_up X-Labb-App {re.app.1}
+				}
+			}
+
+			# 200 (with X-Labb-User and X-Labb-User-Id when someone's signed in) lets it through;
+			# anything else (to labb's login, 401, 403) goes back to the browser instead
+			forward_auth labb-web:8000 {
+				uri /app-auth/check?app={re.app.1}
+				copy_headers X-Labb-User X-Labb-User-Id
+			}
+
+			reverse_proxy labb-app-{re.app.1}:8080 {
+				header_up Cookie "(__Host-)?labb_(session|app)=[^;]*;?\s*" ""
+				flush_interval -1
+			}
 		}
 	}
 

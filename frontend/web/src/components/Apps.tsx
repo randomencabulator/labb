@@ -1,6 +1,8 @@
 import { type FormEvent, type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   type App,
+  type AppAccess,
+  type AppAccessMode,
   type AppLabb,
   type AppSettings,
   type AppVersion,
@@ -36,6 +38,8 @@ import {
   listApps,
   listStarters,
   newAppLabbKey,
+  appAccess,
+  setAppAccess,
   openApp,
   readAppFile,
   removeAppApi,
@@ -472,6 +476,60 @@ function History({ app, onRestored }: { app: App; onRestored: () => void }) {
 
 type Row = { key: number; name: string; value: string; secret: boolean; kept: boolean };
 
+/** Who may open the app: anyone, or only people logged in to labb (all of them, or its owner), with
+ * labb's sign-in in front of it instead of one of its own */
+function WhoOpens({ app }: { app: App }) {
+  const [state, setState] = useState<AppAccess | null>(null);
+  const [saving, setSaving] = useState(false);
+
+  useEffect(() => {
+    appAccess(app.id).then(setState, e => toast((e as Error).message));
+  }, [app.id]);
+
+  const choose = async (mode: AppAccessMode) => {
+    setSaving(true);
+    try {
+      setState(await setAppAccess(app.id, mode));
+      toast(mode === "anyone" ? "Anyone with the link can open it" : "It's behind labb's sign-in now");
+    } catch (e) {
+      toast((e as Error).message);
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  if (!state) return null;
+  return (
+    <section>
+      <h4>Who can open it</h4>
+      <p className="hint">
+        Behind labb's sign-in, people log in with their labb account instead of one the app makes. Its server gets who they
+        are in the <code>X-Labb-User</code> and <code>X-Labb-User-Id</code> headers, and its pages from{" "}
+        <code>/__labb/me</code>. Its API (the database's) keeps its own sign-in.
+      </p>
+      {!state.available && (
+        <p className="hint">
+          This needs apps at a name each (<code>APP_PUBLIC_URL=https://{"{app}"}.example.com</code>, see the guide).
+        </p>
+      )}
+      <div className="app-scopes">
+        {state.modes.map(m => (
+          <label key={m.name}>
+            <input
+              type="radio"
+              name={`access-${app.id}`}
+              checked={state.mode === m.name}
+              disabled={saving || (!state.available && m.name !== "anyone")}
+              onChange={() => choose(m.name)}
+            />{" "}
+            {m.label}
+          </label>
+        ))}
+      </div>
+    </section>
+  );
+}
+
 /** What the app may use of labb, as its owner: a key of its own, in its environment */
 function UseLabb({ app, onChanged }: { app: App; onChanged: () => void }) {
   const [state, setState] = useState<AppLabb | null>(null);
@@ -645,6 +703,7 @@ function SettingsPanel({ app, onSaved }: { app: App; onSaved: (app: App) => void
         </div>
       </section>
       <div className="app-settings-side">
+      <WhoOpens app={app} />
       <UseLabb app={app} onChanged={() => getApp(app.id).then(onSaved, () => {})} />
       <section>
         <h4>Data</h4>
