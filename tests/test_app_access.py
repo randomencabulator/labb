@@ -1,7 +1,7 @@
 """Apps behind labb's sign-in (server/app_access.py): who may open an app, the app router's question
 about each request (/app-auth/check), and the hand-off from labb's address to the app's own cookie."""
 
-from urllib.parse import parse_qs, unquote, urlsplit
+from urllib.parse import parse_qs, urlsplit
 
 import httpx
 import pytest
@@ -98,9 +98,9 @@ def test_a_page_of_an_app_behind_labb_goes_to_labb_to_log_in_and_back(client, sp
     assert parse_qs(to.query) == {"app": [APP], "next": ["/board?week=2"]}
     # fetch() and the like: 401
     assert router_asks(anon, "/api/items", page=False).status_code == 401
-    # Not logged in to labb either: its login page, which comes back to start
-    login = anon.get(f"/app-auth/start?app={APP}&next=%2Fboard")
-    assert login.status_code == 302 and unquote(login.headers["location"]).startswith(f"/?then=/app-auth/start?app={APP}")
+    # Not logged in to labb either: only that it isn't available, no login form
+    refused = anon.get(f"/app-auth/start?app={APP}&next=%2Fboard")
+    assert refused.status_code == 403 and "isn't available" in refused.text and "<form" not in refused.text
 
     member = accounts["member"][0]
     landed, cookie = sign_in(server, member["id"], "%2Fboard%3Fweek%3D2")
@@ -116,7 +116,7 @@ def test_only_the_owner_when_its_only_theirs(client, spawner, server, accounts):
     client.put(f"/apps/{APP}/access", json={"mode": "owner", "origin": LABB})
     member, admin = accounts["member"][0], accounts["admin"][0]
     refused = browser(server, member["id"]).get(f"/app-auth/start?app={APP}")
-    assert refused.status_code == 403 and "owner" in refused.text
+    assert refused.status_code == 403 and "isn't available" in refused.text
     _, cookie = sign_in(server, admin["id"])
     assert router_asks(browser(server), cookie=cookie).headers["x-labb-user"] == "admin"
     # Signed in while anyone with an account could: that ends when it's only the owner's

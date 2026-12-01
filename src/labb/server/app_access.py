@@ -7,8 +7,9 @@ router (app-router/Caddyfile), which asks `GET /app-auth/check` about every requ
 - An app anyone may open: yes, at once.
 - Otherwise the request needs the app's own sign-in cookie (`labb_app`, set on the app's name only).
   Opening a page without one goes to labb (`/app-auth/start`, on labb's own address, where labb's
-  cookie is), which logs in if need be, checks who may open the app, and sends the browser back to
-  the app's `/__labb/login` with a one-time code. The router passes that path to labb rather than
+  cookie is), which checks who may open the app and sends the browser back to the app's
+  `/__labb/login` with a one-time code. Someone not logged in to labb, or who may not open it, gets
+  only a plain "not available" page there: no login form, nothing of the app's or labb's. The router passes that path to labb rather than
   to the app; labb swaps the code for the cookie and goes on to the page that was asked for.
 - Other requests without it (fetch(), images…) are answered 401.
 
@@ -175,6 +176,11 @@ def is_navigation(request: Request) -> bool:
     return request.headers.get("x-forwarded-method", "GET") == "GET" and "text/html" in request.headers.get("accept", "")
 
 
+def not_available() -> HTMLResponse:
+    """What someone who may not open an app sees: no login form, nothing of the app or of labb"""
+    return page("Not available", "This app isn't available.", 403)
+
+
 def page(title: str, text: str, status: int, link: tuple[str, str] | None = None) -> HTMLResponse:
     """A plain page for the browser, on the app's name or labb's"""
     esc = lambda s: s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace('"', "&quot;")
@@ -243,8 +249,7 @@ def check(request: Request, app: str = ""):
     if user and may_open(mode, owner, user):
         return Response(status_code=200, headers={"X-Labb-User": user["username"], "X-Labb-User-Id": user["id"]})
     if user:
-        return page("Not yours to open", f"You're logged in to labb as {user['username']}, and only this app's owner "
-                    "may open it.", 403)
+        return not_available()
     where = labb_url(stored_url)
     if not is_navigation(request) or not where:
         return JSONResponse({"detail": "Log in to labb to use this app"}, 401, headers={"Cache-Control": "no-store"})
@@ -265,13 +270,10 @@ def start(request: Request, app: str = "", next: str = "/"):
         return RedirectResponse(f"{app_url(app)}{next_path}", 302)
     user = authenticate(request)
     token = session_token(request)
-    if not user or not token:
-        # The login page, which comes back here once logged in
-        back = f"/app-auth/start?app={app}&next={quote(next_path, safe='')}"
-        return RedirectResponse(f"/?then={quote(back, safe='')}", 302, headers={"Cache-Control": "no-store"})
-    if not may_open(mode, owner, user):
-        return page("Not yours to open", f"You're logged in to labb as {user['username']}, and only this app's owner "
-                    "may open it.", 403, ("/", "Back to labb"))
+    # Not logged in to labb, or not someone who may open it: only that it isn't available (no login
+    # form: whoever may open it logs in to labb first)
+    if not user or not token or not may_open(mode, owner, user):
+        return not_available()
     code = secrets.token_urlsafe(32)
     with lock, conn:
         conn.execute("DELETE FROM app_logins WHERE expires_at < ?", (auth.stamp(auth.now()),))

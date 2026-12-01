@@ -19,9 +19,6 @@ const params = new URLSearchParams(window.location.search);
 const inviteToken = params.get("invite");
 const deviceCode = params.get("device");
 const setupToken = params.get("setup");
-// ?then=/app-auth/…: an app behind labb's sign-in sent the browser here to log in, and goes back after
-const thenPath = params.get("then");
-const goesBack = thenPath?.startsWith("/app-auth/") ? thenPath : null;
 
 /** Drop ?invite / ?device / ?setup from the address once they're done with */
 function clearLink() {
@@ -267,7 +264,7 @@ export function AuthGate({ children }: { children: (user: User, onLogOut: () => 
   if (!status.user) {
     if (inviteToken) return <InvitePage token={inviteToken} onJoined={refresh} />;
     return (
-      <Card title={device ? "Log in to approve labb" : goesBack ? "Log in to open the app" : "Log in"}>
+      <Card title={device ? "Log in to approve labb" : "Log in"}>
         <CredentialsForm
           submitLabel="Log in"
           newAccount={false}
@@ -294,10 +291,6 @@ export function AuthGate({ children }: { children: (user: User, onLogOut: () => 
     );
   }
   if (inviteToken) clearLink();
-  if (goesBack) {
-    window.location.replace(goesBack);
-    return null;
-  }
 
   return <>{children(status.user, refresh)}</>;
 }
