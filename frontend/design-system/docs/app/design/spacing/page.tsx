@@ -4,14 +4,14 @@ import { CopyValue } from "@/lib/CodeBlock";
 import { bordersNote, page, spaceUse } from "@/lib/content";
 import { PageHead } from "@/lib/PageHead";
 
-const info = page("/spacing");
+const info = page("/design/spacing");
 
 export const metadata: Metadata = { title: info.title };
 
 export default function Spacing() {
   return (
     <>
-      <PageHead path="/spacing" title={info.title} lede={info.lede} />
+      <PageHead path="/design/spacing" title={info.title} lede={info.lede} />
 
       <section className="docs-section">
         <h2>Spacing</h2>

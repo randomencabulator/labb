@@ -11,8 +11,8 @@ export const dynamicParams = false;
 export function generateStaticParams() {
   // Every component in the registry needs app/components/<slug>/page.tsx (a dynamic [slug] would
   // catch /components/<slug>.md before this route does)
-  const missing = components.filter((c) => !existsSync(path.join(process.cwd(), "app/components", c.slug, "page.tsx")));
-  if (missing.length) throw new Error(`No page for ${missing.map((c) => `app/components/${c.slug}/page.tsx`).join(", ")}`);
+  const missing = components.filter((c) => !existsSync(path.join(process.cwd(), "app/design/components", c.slug, "page.tsx")));
+  if (missing.length) throw new Error(`No page for ${missing.map((c) => `app/design/components/${c.slug}/page.tsx`).join(", ")}`);
   return Object.keys(markdownPages()).map((md) => ({ path: md.slice(1).split("/") }));
 }
 

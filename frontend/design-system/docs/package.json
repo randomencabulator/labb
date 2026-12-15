@@ -12,6 +12,7 @@
   "dependencies": {
     "@labb/tokens": "^0.1.0",
     "@labb/ui": "^0.1.0",
+    "marked": "^18.4.2",
     "next": "16.4.5",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",

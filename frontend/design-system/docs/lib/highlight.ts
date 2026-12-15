@@ -2,7 +2,15 @@
 // variables, so code follows the page's theme and the site ships no highlighter.
 import { createHighlighter, type Highlighter, type ThemeRegistration } from "shiki";
 
-export type Lang = "tsx" | "css" | "bash" | "swift";
+export type Lang = "tsx" | "css" | "bash" | "swift" | "json" | "markdown" | "python" | "yaml";
+
+const LANGS: Lang[] = ["tsx", "css", "bash", "swift", "json", "markdown", "python", "yaml"];
+
+// A code block's language as one this highlights, or undefined for plain text
+export function langOf(name: string | undefined): Lang | undefined {
+  const lang = { sh: "bash", shell: "bash", zsh: "bash", console: "bash", md: "markdown", py: "python", yml: "yaml", ts: "tsx", typescript: "tsx", js: "tsx", javascript: "tsx", jsx: "tsx" }[name ?? ""] ?? name;
+  return LANGS.includes(lang as Lang) ? (lang as Lang) : undefined;
+}
 
 const v = (name: string) => `var(--lb-sys-color-code-${name})`;
 
@@ -46,7 +54,7 @@ const theme: ThemeRegistration = {
 let highlighter: Promise<Highlighter> | undefined;
 
 function load() {
-  highlighter ??= createHighlighter({ themes: [theme], langs: ["tsx", "css", "bash", "swift"] });
+  highlighter ??= createHighlighter({ themes: [theme], langs: LANGS });
   return highlighter;
 }
 

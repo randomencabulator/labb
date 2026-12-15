@@ -14,7 +14,7 @@ export function componentMetadata(slug: string): Metadata {
 }
 
 // One component's page: its intro, then each example live over its code. Each component has a
-// folder of its own in app/components/ (not [slug]), so /components/<slug>.md reaches app/[...path]
+// folder of its own in app/design/components/ (not [slug]), so each is a page the build checks is there
 export function ComponentPage({ slug }: { slug: string }) {
   const at = components.findIndex((c) => c.slug === slug);
   if (at < 0) notFound();
@@ -24,7 +24,7 @@ export function ComponentPage({ slug }: { slug: string }) {
 
   return (
     <>
-      <PageHead path={`/components/${doc.slug}`} title={doc.name} lede={doc.about} back={{ href: "/components", label: "React components" }}>
+      <PageHead path={`/design/components/${doc.slug}`} title={doc.name} lede={doc.about} back={{ href: "/design/components", label: "React components" }}>
         <p className="docs-web">
           React, from <Code>@labb/ui</Code>: <Code>{`import { ${importsOf(doc).join(", ")} } from "@labb/ui";`}</Code>
         </p>
@@ -53,8 +53,8 @@ export function ComponentPage({ slug }: { slug: string }) {
         </section>
       ))}
       <nav className="docs-pager">
-        {prev ? <Link href={`/components/${prev.slug}`}>← {prev.name}</Link> : <span />}
-        {next && <Link href={`/components/${next.slug}`}>{next.name} →</Link>}
+        {prev ? <Link href={`/design/components/${prev.slug}`}>← {prev.name}</Link> : <span />}
+        {next && <Link href={`/design/components/${next.slug}`}>{next.name} →</Link>}
       </nav>
     </>
   );

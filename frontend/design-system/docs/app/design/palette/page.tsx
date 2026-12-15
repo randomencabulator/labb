@@ -4,7 +4,7 @@ import { page, paletteNotes } from "@/lib/content";
 import { CopyValue } from "@/lib/CodeBlock";
 import { PageHead, Prose } from "@/lib/PageHead";
 
-const info = page("/palette");
+const info = page("/design/palette");
 
 export const metadata: Metadata = { title: info.title };
 
@@ -26,7 +26,7 @@ function Step({ ramp, step, value, pinned }: { ramp: string; step: string; value
 export default function Palette() {
   return (
     <>
-      <PageHead path="/palette" title={info.title} lede={info.lede} />
+      <PageHead path="/design/palette" title={info.title} lede={info.lede} />
       <section className="docs-section">
         <p>
           <Prose text={paletteNotes.layers} />

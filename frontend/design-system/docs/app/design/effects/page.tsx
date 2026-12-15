@@ -5,14 +5,14 @@ import { CopyValue } from "@/lib/CodeBlock";
 import { motionNote, page } from "@/lib/content";
 import { PageHead } from "@/lib/PageHead";
 
-const info = page("/effects");
+const info = page("/design/effects");
 
 export const metadata: Metadata = { title: info.title };
 
 export default function Effects() {
   return (
     <>
-      <PageHead path="/effects" title={info.title} lede={info.lede} />
+      <PageHead path="/design/effects" title={info.title} lede={info.lede} />
 
       <section className="docs-section">
         <h2>Shadows</h2>

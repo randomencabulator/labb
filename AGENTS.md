@@ -10,10 +10,10 @@ A LangGraph chat agent with two front ends that share one graph, one history dat
 
 Next to them, and not part of the labb package:
 - **labb-sites** (`sites/`): static website hosting, a service of its own. See **labb-sites** below.
-- **Design system** (`frontend/design-system/`): labb's look as tokens, React components and a docs site, plus an Agent Skill that teaches coding agents to build web UI with it. See **Design system** below.
+- **Design system** (`frontend/design-system/`): labb's look as tokens, React components and a docs site (also labb's documentation site, see below), plus an Agent Skill that teaches coding agents to build web UI with it. See **Design system** below.
 - **iOS app** (`mobile/ios/`): a SwiftUI client of the server, with the web chat's features in iOS patterns. It asks for the server's address, then signs in like the web app (session cookie, `X-Labb: 1`). It takes its look from the design system's Swift package (`frontend/design-system/swift`, a local package). `mobile/README.md` explains its layout (`Core/` is the API client, models and a port of `useChat`/`turnsReducer`; `Features/` holds the screens) and the `LabbUITests` walkthrough. A change to an endpoint or event the web app uses should reach the app too.
 
-`README.md` is the project's front page (what labb is, Docker and install quick starts, the main settings); keep it short and inviting. `docs/guide.md` is the full user reference (commands, settings, server, documents, memories, API), and `docs/images/` has the README's screenshots. Keep them up to date when behavior changes.
+`README.md` is the project's front page (what labb is, Docker and install quick starts, the main settings); keep it short and inviting. `docs/guide.md` is the full user reference (commands, settings, server, documents, memories, API), and `docs/images/` has the README's screenshots. Keep them up to date when behavior changes. They're also the documentation site on GitHub Pages (`.github/workflows/pages.yml`): the design system's docs site (`frontend/design-system/docs`) builds the README as its home page and each `##` section of the guide as a page (`lib/docs.ts`), with the design system under `/design/`. Links in them work there as on GitHub, so write them as repository paths (`docs/guide.md#apps`); a new guide section gets a summary in `lib/docs.ts`'s `SUMMARIES`.
 
 ## Commands
 
@@ -36,7 +36,7 @@ cd frontend && npm run web:typecheck
 docker compose up -d --build                    # server image: web app + server + labb wheel (needs ./setup.sh dev once: COMPOSE_FILE with compose.dev.yaml in .env)
 
 open mobile/ios/Labb.xcodeproj                  # the iOS app (SwiftUI, Xcode 26, with the design system's Swift package; see mobile/README.md)
-cd frontend && npm run docs:dev                 # design system docs (Next.js) on :3200; see frontend/design-system/README.md
+cd frontend && npm run docs:dev                 # the docs site (README, guide, design system; Next.js) on :3200; see frontend/design-system/README.md
 cd frontend && npm run typecheck                # the design system (stale tokens or skill fail it) and the web app
 cd frontend && npm run docs:build               # tokens, the skill, then the docs as static HTML in frontend/design-system/docs/out
 ```

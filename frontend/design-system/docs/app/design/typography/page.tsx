@@ -5,14 +5,14 @@ import { CopyValue } from "@/lib/CodeBlock";
 import { page, sizesNote } from "@/lib/content";
 import { PageHead } from "@/lib/PageHead";
 
-const info = page("/typography");
+const info = page("/design/typography");
 
 export const metadata: Metadata = { title: info.title };
 
 export default function Typography() {
   return (
     <>
-      <PageHead path="/typography" title={info.title} lede={info.lede} />
+      <PageHead path="/design/typography" title={info.title} lede={info.lede} />
 
       <section className="docs-section">
         <h2>Families</h2>
