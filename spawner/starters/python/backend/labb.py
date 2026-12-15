@@ -55,8 +55,14 @@ def call(method: str, path: str, body: dict | None = None):
 
 
 def ask(message: str, conversation: str | None = None, model: str | None = None) -> dict:
-    """A model's answer (no tools): {"text", "conversation", "model", "input_tokens", "output_tokens"}"""
+    """A model's answer (no tools): {"text", "conversation", "model", "input_tokens", "output_tokens"}. model: a
+    spec from models(); without one, the model picked for the app on its page (else labb's default)"""
     return call("POST", "/app-api/ask", {"message": message, "conversation": conversation, "model": model})
+
+
+def models() -> dict:
+    """The models the app may ask: {"model" (where ask goes without one), "picked", "models": [{"spec", "name"}]}"""
+    return call("GET", "/app-api/models")
 
 
 def agents() -> list[dict]:

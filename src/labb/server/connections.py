@@ -445,6 +445,14 @@ def listing(user_id: str) -> list[dict]:
     return out
 
 
+def account_of(user_id: str, app: str) -> str | None:
+    """The person's account on the app, while it's connected and set up here"""
+    with lock:
+        row = conn.execute("SELECT account FROM app_connections WHERE user_id = ? AND app = ? AND status = 'ok'",
+                           (user_id, app)).fetchone()
+    return row[0] if row and app in configured() else None
+
+
 def disconnect(user_id: str, app: str) -> bool:
     """Forget the connection, and ask the app to revoke its tokens"""
 

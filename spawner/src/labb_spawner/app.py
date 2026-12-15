@@ -107,7 +107,7 @@ from pydantic import BaseModel, Field
 
 import re
 
-from labb_spawner import appdata, artifacts, database, limits, pages, sources, system, versions
+from labb_spawner import appdata, artifacts, database, limits, pages, sources, system, uploads, versions
 
 TOKEN_FILE = os.getenv("SPAWNER_TOKEN_FILE", "")
 TOKEN_OWNER = int(os.getenv("SPAWNER_TOKEN_OWNER", "1000"))
@@ -941,7 +941,9 @@ def start(owner: str, name: str, starter: str, choices: dict[str, str] | None = 
     created = datetime.now(UTC).isoformat(timespec="seconds")
     if archive is not None:
         sources.make_from_archive(app_id, archive)
-        versions.save(app_id, f"Imported from {origin or 'an archive'}")
+        # What its repository has: nothing of it to push
+        if imported := versions.save(app_id, f"Imported from {origin or 'an archive'}"):
+            versions.mark_pushed(app_id, imported)
     else:
         sources.make(app_id, starter, name, choices)
         versions.save(app_id, f"Made from the {starter} starter")
@@ -1266,7 +1268,8 @@ async def replace_source(app_id: str, request: Request, owner: str, origin: str 
     def swap():
         versions.save(app_id, "Before updating from its repository")
         sources.replace_from_archive(app_id, archive)
-        versions.save(app_id, f"Updated from {origin[:200] or 'its repository'}")
+        if updated := versions.save(app_id, f"Updated from {origin[:200] or 'its repository'}"):
+            versions.mark_pushed(app_id, updated)
         return {"files": len(sources.files(app_id))}
 
     try:
@@ -1388,9 +1391,10 @@ def delete_file(app_id: str, path: str, owner: str):
 
 
 @app.post("/apps/{app_id}/build", dependencies=[Depends(authorized)])
-def build_app(app_id: str, owner: str, note: str = ""):
+def build_app(app_id: str, owner: str, note: str = "", save: bool = True):
     """Build the app's files again; if that works, run the new build in its place. The files are
-    saved as a version either way; `note` says who built it, for that version's message."""
+    saved as a version either way, unless not to `save` (a build in a chat's reply: the reply saves
+    them when it ends); `note` says who built it, for that version's message."""
     container = with_source(app_id, owner)
     with _building_lock:
         if app_id in _building:
@@ -1427,7 +1431,8 @@ def build_app(app_id: str, owner: str, note: str = ""):
                 heal(app_id, container)
         finally:
             what = " (crashed on start)" if crash else ("" if built else " (didn't build)")
-            versions.save(app_id, f"Build {number}{what}" + (f", {note[:80]}" if note.strip() else ""))
+            if save:
+                versions.save(app_id, f"Build {number}{what}" + (f", {note[:80]}" if note.strip() else ""))
         server_ok, server_error = ok, error
         if page is not None and not page["ok"]:
             # Its log first: that's what to fix
@@ -1707,20 +1712,27 @@ def put_settings(app_id: str, owner: str, body: Settings):
     return {"app": describe(container), **settings_of(app_id)}
 
 
-# The starters' helpers for calling labb from an app's server
-HELPERS = {"python": ("python", "labb.py"), "node": ("node", "labb.js")}
+# The starters' helpers for calling labb from an app's server, by language: where each is in starters/
+HELPERS = {"python": "python/backend/labb.py", "node": "node/backend/labb.ts"}
+# A Node app from before its server was TypeScript (server.js and no tsconfig.json) gets the JavaScript one
+JS_HELPER = "_helpers/labb.js"
 
 
 @app.post("/apps/{app_id}/labb-helper", dependencies=[Depends(authorized)])
 def add_labb_helper(app_id: str, owner: str, language: str):
-    """labb.py or labb.js, from the starters, into the app's backend/ (or its top folder, for an app
-    from before backend/), replacing one it has"""
+    """labb.py, labb.ts or labb.js, from the starters, into the app's backend/ (or its top folder, for an
+    app from before backend/), replacing one it has"""
     with_source(app_id, owner)
     if language not in HELPERS:
         raise HTTPException(400, f"There's a helper for {' and '.join(HELPERS)}")
-    starter, name = HELPERS[language]
-    target = f"backend/{name}" if (sources.source(app_id) / "backend").is_dir() else name
-    return sources.write(app_id, target, (sources.STARTERS / starter / "backend" / name).read_text())
+    folder = sources.source(app_id)
+    server = folder / "backend" if (folder / "backend").is_dir() else folder
+    helper = HELPERS[language]
+    if language == "node" and not (server / "tsconfig.json").is_file() and (server / "server.js").is_file():
+        helper = JS_HELPER
+    name = Path(helper).name
+    target = f"backend/{name}" if server != folder else name
+    return sources.write(app_id, target, (sources.STARTERS / helper).read_text())
 
 
 @app.put("/apps/{app_id}/labb", dependencies=[Depends(authorized)])
@@ -1729,6 +1741,48 @@ def put_labb(app_id: str, owner: str, body: LabbEnv):
     container = with_source(app_id, owner)
     appdata.set_labb(app_id, body.env)
     return describe(restart_with_settings(app_id, container))
+
+
+# --- Uploads: big files from the app's chat, kept in its /data/uploads (uploads.py) ----------------------
+
+@app.put("/apps/{app_id}/uploads/{name}", dependencies=[Depends(authorized)])
+async def upload(app_id: str, name: str, owner: str, request: Request):
+    """The body kept as /data/uploads/<name>, written as it comes"""
+    await asyncio.to_thread(find, app_id, owner)
+    return await uploads.receive(app_id, name, request.stream())
+
+
+@app.get("/apps/{app_id}/uploads", dependencies=[Depends(authorized)])
+def list_uploads(app_id: str, owner: str):
+    find(app_id, owner)
+    return {"uploads": uploads.listed(app_id), "room": uploads.room(app_id)}
+
+
+@app.get("/apps/{app_id}/uploads/{name}", dependencies=[Depends(authorized)])
+def peek_upload(app_id: str, name: str, owner: str, start_line: int = 1, end_line: int = 0):
+    find(app_id, owner)
+    return uploads.peek(app_id, name, start_line, end_line)
+
+
+class CopyUpload(BaseModel):
+    to: str = Field(min_length=1, max_length=500)
+
+
+@app.post("/apps/{app_id}/uploads/{name}/copy", dependencies=[Depends(authorized)])
+def copy_upload(app_id: str, name: str, owner: str, body: CopyUpload):
+    """An upload copied into the app's files"""
+    with_source(app_id, owner)
+    copied = uploads.copy_to_source(app_id, name, body.to)
+    if copied["path"].startswith(pages.FRONTEND + "/"):
+        page_changed(app_id)
+    return copied
+
+
+@app.delete("/apps/{app_id}/uploads/{name}", dependencies=[Depends(authorized)], status_code=204)
+def delete_upload(app_id: str, name: str, owner: str):
+    find(app_id, owner)
+    uploads.delete(app_id, name)
+    return Response(status_code=204)
 
 
 @app.get("/apps/{app_id}/data/download", dependencies=[Depends(authorized)])
@@ -1806,6 +1860,32 @@ def unsaved_diff(app_id: str, owner: str):
     return {"diff": versions.unsaved_diff(app_id)}
 
 
+class Commit(BaseModel):
+    message: str = Field(min_length=1, max_length=5000)
+
+
+@app.post("/apps/{app_id}/versions", dependencies=[Depends(authorized)])
+def save_version(app_id: str, owner: str, body: Commit):
+    """The files as they are now, saved as a version with `message` (labb's, at the end of a chat reply);
+    `version` is None when nothing changed"""
+    with_source(app_id, owner)
+    return {"version": versions.save(app_id, body.message), **versions.history(app_id)}
+
+
+@app.get("/apps/{app_id}/versions/unpushed", dependencies=[Depends(authorized)])
+def unpushed_versions(app_id: str, owner: str):
+    """What a push to GitHub takes: the versions since the last one pushed, oldest first"""
+    with_source(app_id, owner)
+    return versions.unpushed(app_id)
+
+
+@app.get("/apps/{app_id}/versions/unpushed/diff", dependencies=[Depends(authorized)])
+def unpushed_diff(app_id: str, owner: str):
+    """The files now against the version last pushed, as one diff: what a push changes"""
+    with_source(app_id, owner)
+    return {"diff": versions.unpushed_diff(app_id)}
+
+
 @app.get("/apps/{app_id}/versions/{version}/diff", dependencies=[Depends(authorized)])
 def version_diff(app_id: str, version: str, owner: str):
     with_source(app_id, owner)
@@ -1815,17 +1895,34 @@ def version_diff(app_id: str, version: str, owner: str):
         raise HTTPException(404, "No such version")
 
 
-@app.post("/apps/{app_id}/versions/{version}/restore", dependencies=[Depends(authorized)])
-def restore_version(app_id: str, version: str, owner: str):
-    """Its files as they were in that version (saved as a new one); build to run them"""
+@app.post("/apps/{app_id}/versions/{version}/pushed", dependencies=[Depends(authorized)])
+def version_pushed(app_id: str, version: str, owner: str):
+    """That version is what GitHub has now (labb pushed it)"""
     with_source(app_id, owner)
     try:
-        saved = versions.restore(app_id, checked_version(version))
+        versions.mark_pushed(app_id, checked_version(version))
     except KeyError:
         raise HTTPException(404, "No such version")
-    # Its page as it was then, too (its server, at the next build)
+    return {"pushed": version}
+
+
+@app.post("/apps/{app_id}/versions/{version}/go", dependencies=[Depends(authorized)])
+def go_to_version(app_id: str, version: str, owner: str):
+    """Its files as they were in that version, which becomes the current one (back, forward, or to one
+    set aside; nothing is lost); its page goes live by itself, build for its server"""
+    with_source(app_id, owner)
+    try:
+        saved = versions.go_to(app_id, checked_version(version))
+    except KeyError:
+        raise HTTPException(404, "No such version")
     page_changed(app_id)
-    return {"version": saved, **versions.history(app_id)}
+    return {**saved, **versions.history(app_id)}
+
+
+@app.post("/apps/{app_id}/versions/{version}/restore", dependencies=[Depends(authorized)])
+def restore_version(app_id: str, version: str, owner: str):
+    """`go`, by its old name"""
+    return go_to_version(app_id, version, owner)
 
 
 @app.get("/apps/{app_id}/page", dependencies=[Depends(authorized)])

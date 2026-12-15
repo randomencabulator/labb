@@ -79,6 +79,9 @@ services:
       - sites-token:/run/labb-sites:ro
       # npx's and uvx's downloads for MCP servers, so they aren't downloaded again after an update
       - labb-cache:/home/labb/.cache
+      # Claude Code's sign-in, for the anthropic provider on a Claude plan (ANTHROPIC_AUTH=oauth in
+      # .env): its token is the key, and labb renews it here, so this is the host's own folder
+      - ${CLAUDE_DIR:-~/.claude}:/home/labb/.claude
     restart: unless-stopped
 
   # labb-web-search-crawler (crawler/): web pages as Markdown, and searches that read the results.
@@ -219,6 +222,7 @@ services:
       APP_MAX_TOTAL: ${APP_MAX_TOTAL:-0}
       # How much an app may keep in /data (MB)
       APP_DATA_MB: ${APP_DATA_MB:-1024}
+      APP_UPLOAD_MB: ${APP_UPLOAD_MB:-512}
       # Apps' databases, on apps-postgres below (database.py); its admin password is made here on the first start
       APPS_DATABASE_ADMIN_URL: postgresql://labb_apps@apps-postgres:5432/postgres
       APPS_DATABASE_PASSWORD_FILE: /run/labb-apps-db/password

@@ -1,4 +1,4 @@
-import { type ReactNode, forwardRef, useEffect, useImperativeHandle, useLayoutEffect, useRef, useState } from "react";
+import { type CSSProperties, type ReactNode, forwardRef, useEffect, useImperativeHandle, useLayoutEffect, useRef, useState } from "react";
 import type { Agent, AnswerMode, Attachment, Model } from "../api";
 import { AgentPicker } from "./AgentPicker";
 import { CloseIcon, FileIcon, CursorIcon, GlobeIcon, MicIcon, PaperclipIcon, SendIcon, StopIcon, VoiceIcon } from "./Icons";
@@ -43,6 +43,8 @@ export type ComposerSettings = {
   skills?: { name: string; description: string }[];
   // What the empty box says
   placeholder?: string;
+  // An app's chat: files too big for a message (or not text) are uploaded to the app, and the message names them
+  uploadTo?: (file: File, onProgress: (done: number) => void, signal: AbortSignal) => Promise<{ name: string; size: number }>;
 };
 
 type Props = ComposerSettings & {
@@ -92,7 +94,12 @@ function micProblem(error: unknown) {
 
 export type ComposerHandle = { focus: () => void };
 
+function bytes(n: number) {
+  return n < 1_000_000 ? `${Math.max(1, Math.round(n / 1000))} kB` : `${(n / 1_000_000).toFixed(n < 10_000_000 ? 1 : 0)} MB`;
+}
+
 function size(attachment: Attachment) {
+  if (attachment.kind === "upload") return `${bytes(attachment.size ?? 0)} · uploaded to the app`;
   const chars = attachment.data.length;
   return chars < 1000 ? `${chars} chars` : `${Math.round(chars / 1000)}k chars`;
 }
@@ -129,11 +136,14 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer(
     streaming, stopping, models, model, onModel, answerMode, onAnswerMode, web = false, onWeb = nothing, webAvailable = false,
     browser = false, onBrowser = nothing, browserAvailable = false, browserOn = false, browserAuto = false, onBrowserAuto = nothing,
     agents = [], agent = null, onAgent = nothing, agentLocked = true, skills = [], placeholder, onSend, onStop, onEditLast, lastReply, enginePicker,
+    uploadTo,
   },
   ref,
 ) {
   const [text, setText] = useState("");
   const [attachments, setAttachments] = useState<Attachment[]>([]);
+  // Files still going up to the app (uploadTo), each with how far it's got
+  const [uploading, setUploading] = useState<{ key: number; name: string; size: number; done: number; stop: AbortController }[]>([]);
   const [problem, setProblem] = useState<string | null>(null);
   const [dragging, setDragging] = useState(false);
   // The phone's sheet for who, the model, the answer mode and Web
@@ -328,23 +338,48 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer(
       setProblem(`At most ${limits.attachments_per_message} attachments`);
       return;
     }
-    const results = await Promise.allSettled(list.map(file => readFile(file, limits)));
+    // In an app's chat, what a message can't carry goes to the app: too big for one, an image it doesn't take, or
+    // (found when it's read) not text
+    const tooBig = (file: File) => file.size > Math.max(limits.attachment_image_mb * 1_000_000, limits.attachment_text_chars * 4)
+      || (IMAGE_TYPES.includes(file.type) && file.size > limits.attachment_image_mb * 1_000_000);
+    const results = await Promise.allSettled(list.map(async file => {
+      if (uploadTo && tooBig(file)) return upload(file);
+      try {
+        return await readFile(file, limits);
+      } catch (e) {
+        if (uploadTo) return upload(file);
+        throw e;
+      }
+    }));
     const added = results.flatMap(r => (r.status === "fulfilled" ? [r.value] : []));
-    const failed = results.flatMap(r => (r.status === "rejected" ? [(r.reason as Error).message] : []));
+    const failed = results.flatMap(r => (r.status === "rejected" && (r.reason as Error).name !== "AbortError" ? [(r.reason as Error).message] : []));
     setAttachments(current => [...current, ...added]);
     setProblem(failed.length ? failed.join("; ") : null);
   };
 
+  const keys = useRef(0);
+  const upload = async (file: File): Promise<Attachment> => {
+    const key = ++keys.current;
+    const stop = new AbortController();
+    setUploading(current => [...current, { key, name: file.name, size: file.size, done: 0, stop }]);
+    try {
+      const sent = await uploadTo!(file, done => setUploading(current => current.map(u => (u.key === key ? { ...u, done } : u))), stop.signal);
+      return { name: sent.name, kind: "upload", data: sent.name, size: sent.size };
+    } finally {
+      setUploading(current => current.filter(u => u.key !== key));
+    }
+  };
+
   const submit = () => {
     const message = text.trim();
-    if ((!message && !attachments.length) || streaming || blind) return;
+    if ((!message && !attachments.length) || streaming || blind || uploading.length) return;
     setText("");
     setAttachments([]);
     setProblem(null);
     onSend(message || "(see the attachments)", attachments);
   };
 
-  const canSend = (Boolean(text.trim()) || attachments.length > 0) && !blind;
+  const canSend = (Boolean(text.trim()) || attachments.length > 0) && !blind && !uploading.length;
 
   // "/" and the start of a name, before a space: the skills that match
   const typedName = /^\/([\w-]*)$/.exec(text)?.[1];
@@ -357,9 +392,24 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer(
   };
 
   let chips: ReactNode = null;
-  if (attachments.length) {
+  if (attachments.length || uploading.length) {
     chips = (
       <div className="attachments">
+        {uploading.map(u => (
+          <span key={`up-${u.key}`} className="file-chip uploading" title={`Uploading ${u.name} to the app`}
+            style={{ "--done": u.done } as CSSProperties}>
+            <span className="file-icon">
+              <FileIcon />
+            </span>
+            <span className="file-text">
+              <span className="file-name">{u.name}</span>
+              <span className="file-size">{bytes(u.size)} · uploading {Math.round(u.done * 100)}%</span>
+            </span>
+            <button type="button" className="remove" aria-label={`Stop uploading ${u.name}`} title="Stop uploading" onClick={() => u.stop.abort()}>
+              <CloseIcon />
+            </button>
+          </span>
+        ))}
         {attachments.map((a, i) => (
           <span key={i} className={a.kind === "image" ? "file-chip image" : "file-chip"} title={a.name}>
             {a.kind === "image" ? (

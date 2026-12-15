@@ -56,6 +56,8 @@ LIMITS = [
           ("app", "PIDS"), 16, 100_000),
     Limit("app_data_mb", "Apps", "Data per app", "How much an app may keep in /data; one over it is stopped.",
           ("appdata", "DATA_LIMIT"), 1, 10_000_000, "MB", lambda b: b // MB, lambda mb: mb * MB),
+    Limit("app_upload_mb", "Apps", "Upload size", "The largest file someone may upload to an app through its chat (kept in its /data).",
+          ("uploads", "MAX_UPLOAD"), 1, 10_000_000, "MB", lambda b: b // MB, lambda mb: mb * MB),
     Limit("app_database_mb", "Apps", "Database per app", "How big an app's database may get; one over it is stopped.",
           ("database", "SIZE_LIMIT"), 1, 10_000_000, "MB", lambda b: b // MB, lambda mb: mb * MB),
     Limit("app_database_connections", "Apps", "Database connections per app",

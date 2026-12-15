@@ -47,6 +47,8 @@ module.exports = {
   call,
   /** A model's answer (no tools): { text, conversation, model, input_tokens, output_tokens } */
   ask: (message, { conversation, model } = {}) => call("POST", "/app-api/ask", { message, conversation, model }),
+  /** The models the app may ask: { model (where ask goes without one), picked, models: [{ spec, name }] } */
+  models: () => call("GET", "/app-api/models"),
   agents: () => call("GET", "/app-api/agents"),
   /** One of the owner's agents answers, with its own tools */
   askAgent: (agentId, message, { conversation } = {}) =>

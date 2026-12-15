@@ -294,37 +294,40 @@ def _wait(coroutine, timeout: float = CALL_SECONDS):
     return _pool.submit(asyncio.run, coroutine).result(timeout)
 
 
-async def _call(user_id: str, app_id: str, name: str, args: dict) -> str:
+async def _call(user_id: str, app_id: str, name: str, args: dict, of: FastMCP) -> str:
     # Set before the session starts, so the server's tasks (made inside it) see it
     _caller.set((user_id, app_id))
-    async with create_connected_server_and_client_session(server) as session:
+    async with create_connected_server_and_client_session(of) as session:
         result = await session.call_tool(name, args)
     text = result_text([block.model_dump() for block in result.content])
     return f"Error: {text}" if result.isError else text
 
 
-def call(user_id: str, app_id: str, name: str, args: dict) -> str:
-    """One of the server's tools, for this user and app, over an in-memory MCP session"""
-    return _wait(_call(user_id, app_id, name, args))
+def call(user_id: str, app_id: str, name: str, args: dict, of: FastMCP | None = None) -> str:
+    """One of the server's tools (or another of labb's in-process ones, `of`), for this user and app, over an
+    in-memory MCP session"""
+    return _wait(_call(user_id, app_id, name, args, of or server))
 
 
-def _runner(name: str):
+def _runner(name: str, of: FastMCP):
     def run(config: RunnableConfig, **args) -> str:
         configurable = (config or {}).get("configurable") or {}
         app, user_id = configurable.get("app"), configurable.get("user_id")
         if not app or not user_id:
             return "Error: this only works in the chat of one of your apps, on its page."
-        return call(user_id, app["id"], name, args)
+        return call(user_id, app["id"], name, args, of)
     return run
 
 
-def toolset_tools() -> list[StructuredTool]:
-    """The server's tools as LangChain tools, for the app_workflows toolset"""
+def toolset_tools(of: FastMCP | None = None) -> list[StructuredTool]:
+    """The server's tools as LangChain tools, for the app_workflows toolset (or another in-process server's,
+    `of`, for its toolset: app_database's)"""
+    of = of or server
 
     async def listing():
-        async with create_connected_server_and_client_session(server) as session:
+        async with create_connected_server_and_client_session(of) as session:
             return (await session.list_tools()).tools
 
-    return [StructuredTool(name=t.name, description=t.description or "", args_schema=t.inputSchema, func=_runner(t.name),
+    return [StructuredTool(name=t.name, description=t.description or "", args_schema=t.inputSchema, func=_runner(t.name, of),
                            metadata={"read_only": bool(t.annotations and t.annotations.readOnlyHint)})
             for t in _wait(listing(), 30)]

@@ -43,14 +43,27 @@ def latest_error(lines: list[str]) -> str:
 
 
 # Where an error is in the app's own files: a server's (/app/… in its container: Python's `File "/app/main.py",
-# line 9`, Node's `/app/server.js:12`), or the page's build's (`src/App.jsx:3:5`)
-SERVER_PLACE = re.compile(r"/app/([\w./-]+\.py)\", line (\d+)|/app/([\w./-]+\.(?:js|cjs|mjs|py))(?::(\d+))?")
+# line 9`, Node's `/app/server.ts:12`), the server's type check's (`items.ts(12,5): error TS2322`), or the
+# page's build's (`src/App.jsx:3:5`)
+SERVER_PLACE = re.compile(r"/app/([\w./-]+\.py)\", line (\d+)|/app/([\w./-]+\.(?:ts|mts|cts|js|cjs|mjs|py))(?::(\d+))?")
+TYPE_ERROR = re.compile(r"(?<![\w/])([\w./-]+\.(?:ts|mts|cts))\((\d+),\d+\): error TS\d+: .*")
+# How many of a type check's errors a failed build gives back
+TYPE_ERRORS_SHOWN = 10
 PAGE_PLACE = re.compile(r"(?<![\w/])(?:frontend/)?(src/[\w./-]+\.(?:jsx|js|tsx|ts|mjs|css)):(\d+)")
+
+
+def type_errors(log: str) -> str:
+    """A type check's errors in a build's log (each once, the first few), or """""
+    found = list(dict.fromkeys(m.group(0).strip() for m in TYPE_ERROR.finditer(log)))
+    more = len(found) - TYPE_ERRORS_SHOWN
+    return "\n".join(found[:TYPE_ERRORS_SHOWN]) + (f"\n…and {more} more" if more > 0 else "")
 
 
 def where_in_app(error: str) -> tuple[str, int | None, bool] | None:
     """(the file, its line, whether it's the page's) an error is about: for Python, the last of the app's
     frames (where it went wrong), else the first place named"""
+    if typed := TYPE_ERROR.search(error):
+        return typed.group(1), int(typed.group(2)), False
     server = list(SERVER_PLACE.finditer(error))
     python = [m for m in server if m.group(1)]
     if python:
@@ -61,6 +74,32 @@ def where_in_app(error: str) -> tuple[str, int | None, bool] | None:
     if page := PAGE_PLACE.search(error):
         return page.group(1), int(page.group(2)), True
     return None
+
+
+# A reply's commit: its message's first line (what was asked), and how much of the reply goes in its body
+SUBJECT_CHARS = 72
+REPLY_CHARS = 1500
+
+
+def commit_message(asked: str, answer: str, thread_id: str, title: str = "") -> str:
+    """A chat reply's commit message: what was asked as its subject, then which session and what the reply said"""
+    words = " ".join(asked.split()) or "Changes from the app's chat"
+    subject = words if len(words) <= SUBJECT_CHARS else words[:SUBJECT_CHARS - 1].rstrip() + "…"
+    body = f"Session: {title.strip() or thread_id} ({thread_id})"
+    if answer.strip():
+        said = answer.strip()
+        body += "\n\n" + (said if len(said) <= REPLY_CHARS else said[:REPLY_CHARS - 1].rstrip() + "…")
+    return f"{subject}\n\n{body}"
+
+
+def commit_reply(app_id: str, user_id: str, thread_id: str, asked: str, answer: str, title: str = "") -> str | None:
+    """The app's files saved as a version at the end of a chat reply that changed them: the version's id,
+    or None when nothing changed (or the spawner couldn't be asked: the next version takes the changes)"""
+    try:
+        return call("POST", f"/apps/{app_id}/versions", user_id,
+                    json={"message": commit_message(asked, answer, thread_id, title)}).json()["version"]
+    except (ValueError, KeyError, httpx.HTTPError):
+        return None
 
 
 def _who(config) -> tuple[str, str]:
@@ -112,6 +151,38 @@ def _file(app_id: str, path: str) -> str:
     return f"/apps/{app_id}/files/{quote(path)}"
 
 
+def sized(size: int) -> str:
+    return f"{size:,} bytes" if size < 10_000 else f"{size / 1_000_000:,.1f} MB" if size >= 1_000_000 else f"{size / 1000:,.0f} kB"
+
+
+def upload_view(found: dict, numbered: bool = False) -> str:
+    """An upload as the model sees it: where, how big, and what's in it (its lines, an archive's files)"""
+    head = f"{found['path']} ({sized(found['size'])}"
+    if found.get("kind") != "text":
+        head += f", {found.get('kind', 'binary')}"
+        if "files" in found:
+            more = found["file_count"] - len(found["files"])
+            listed = "\n".join(f"  {f['name']} ({sized(f['size'])})" for f in found["files"])
+            return f"{head}, {found['file_count']:,} files):\n{listed}" + (f"\n  … and {more:,} more" if more else "")
+        return head + ")"
+    if "total_lines" in found:
+        head += f", {found['total_lines']:,} lines"
+    lines = found.get("lines") or []
+    if not lines:
+        return head + "): no lines there"
+    start = found.get("start_line", 1)
+    shown = "\n".join(f"{start + i}| {line}" if numbered else line for i, line in enumerate(lines))
+    return f"{head}), lines {start}-{start + len(lines) - 1}:\n{shown}"
+
+
+def upload_note(found: dict) -> str:
+    """What goes in the user's message for a file they uploaded to the app: where it is and how it starts,
+    never all of it"""
+    return (f"Uploaded to the app (not in this message): {upload_view(found)}\n"
+            "read_upload reads more of it, copy_upload puts it into the app's files, and the app's server can read it "
+            "at that path.")
+
+
 class Backend:
     def files(self, config) -> str:
         app_id, user_id = _who(config)
@@ -137,6 +208,10 @@ class Backend:
                 lines.append(f"Its page (frontend/) builds and goes live by itself after each change: {how}.")
             lines.append("Its server is backend/ (only its /api/), which build_app builds and runs." if app.get("server")
                          else "It has no server (no backend/): it's its page only.")
+            from labb.server import github_apps
+            if (link := github_apps.link_of(app_id, user_id)) and link["own"]:
+                lines.append(f"Its code is kept in its own GitHub repository, {link['repo']} ({link['base_branch']}): "
+                             + ("each good build is pushed there by itself." if link["auto_push"] else "push_to_github pushes it."))
         if app.get("legacy"):
             lines.append("It was made before apps had files of their own, so it can't be changed: the user can make a new one.")
         lines += [f"{f['path']}  ({f['size']:,} bytes)" for f in listed] or ["(no files)"]
@@ -151,7 +226,10 @@ class Backend:
             key = app_keys.current(app_id, user_id)
             if key and key["scopes"]:
                 lines.append(f"It may use labb, as the user ({', '.join(key['scopes'])}): LABB_URL and LABB_API_KEY are in its "
-                             "environment. Call it from the app's server with the starters' labb.py or labb.js.")
+                             "environment. Call it from the app's server with the starters' labb.py or labb.ts.")
+                picked = app_keys.model_of(app_id)
+                lines.append(f"Its questions to labb go to {picked}, picked by the user on its page" if picked else
+                             "Its questions to labb go to labb's default model (the user can pick one on its page)")
             else:
                 lines.append("It may not use labb (the user turns that on, on its page: Settings → Use labb).")
         return "\n".join(lines)
@@ -206,9 +284,11 @@ class Backend:
 
     def build(self, config) -> str:
         app_id, user_id = _who(config)
-        built = call("POST", f"/apps/{app_id}/build", user_id, timeout=BUILD_TIMEOUT, params={"note": "by labb in its chat"}).json()
-        from labb.server import app_workflows
+        # The reply saves its changes as a version when it ends (commit_reply), not each build in it
+        built = call("POST", f"/apps/{app_id}/build", user_id, timeout=BUILD_TIMEOUT, params={"save": "false"}).json()
+        from labb.server import app_workflows, github_apps
         app_workflows.forget_contract(app_id)
+        github_apps.after_build(app_id, user_id, built)
         said_unmet = _unmet(app_id, user_id)
         page = built.get("page")
         server = built.get("server") or {"ok": built["ok"], "error": built["error"]}
@@ -243,12 +323,17 @@ class Backend:
             else:
                 after = f"So the last build that worked (build {back}) runs again."
             return f"The build failed. {error}\n{after} Fix the error, then build again."
+        if typed := type_errors(log):
+            # A Node server's type check (tsc, in its Dockerfile): its errors, and the lines of the first
+            return (f"The build failed: the server's TypeScript doesn't type-check, so it wasn't run. "
+                    f"{self._with_file_lines(app_id, user_id, typed)}\nThe last good build (build {built['app']['build']}) "
+                    f"still runs. Fix the types, then build again.")
         return (f"The build failed: {built['error']}\nThe last good build (build {built['app']['build']}) still runs.\n"
                 f"The end of its log:\n{tail}")
 
     def _with_file_lines(self, app_id: str, user_id: str, error: str) -> str:
-        """An error with the lines of the app's file it names, when that's one file: a crash's (/app/server.js
-        is backend/server.js in the files, as the starters' Dockerfiles copy backend/ to /app), or the
+        """An error with the lines of the app's file it names, when that's one file: a crash's (/app/server.ts
+        is backend/server.ts in the files, as the starters' Dockerfiles copy backend/ to /app), or the
         page's build's (src/App.jsx:12:5 is frontend/src/App.jsx)"""
         found = where_in_app(error)
         if found is None:
@@ -275,14 +360,59 @@ class Backend:
         from labb.server import github_apps
         app_id, user_id = _who(config)
         found = github_apps.status(app_id, user_id)
+        if found["repo"] is None:
+            return ("It has no repository on GitHub. When the user asks, create_github_repo makes a private one with its files, "
+                    "and connect_github_repo links it to one of theirs" + (f" (as {found['login']} on GitHub)." if found["login"] else
+                    ", once they've connected GitHub in Settings → Integrations or given labb a token on the app's GitHub tab."))
         unpushed = found["unpushed"]
         lines = [f"{found['repo']}, from {found['base_branch']} at {found['base_sha'][:7]}"
                  + (f" ({found['behind']} newer commit(s) on {found['base_branch']})" if found["behind"] else "")]
         listed = [f"{kind} {path}" for kind in ("added", "changed", "removed") for path in unpushed[kind]]
         lines.append("Not on GitHub yet: " + (", ".join(listed[:40]) + (" …" if len(listed) > 40 else "") if listed else "nothing"))
+        taken = found.get("versions") or []
+        if taken or found.get("pending"):
+            lines.append(f"A push takes {len(taken)} version(s) since the last one, as one commit: "
+                         + "; ".join(v["message"].split("\n")[0] for v in taken[-10:])
+                         + (" (and changes not saved yet)" if found.get("pending") else ""))
         pull = found["pull_request"]
-        lines.append(f"Pull request #{pull['number']} ({pull['state']}, {pull['branch']}): {pull['url']}" if pull else "No pull request yet")
+        if found["own"]:
+            lines.append("Its own repository (labb made it): push_to_github commits to " + found["base_branch"]
+                         + ", or opens a pull request with how='pull_request'"
+                         + (", and each good build is pushed by itself" if found["auto_push"] else ""))
+            if pull:
+                lines.append(f"Pull request #{pull['number']} ({pull['state']}, {pull['branch']}): {pull['url']}")
+        else:
+            lines.append(f"Pull request #{pull['number']} ({pull['state']}, {pull['branch']}): {pull['url']}" if pull else "No pull request yet")
         return "\n".join(lines)
+
+    def create_github_repo(self, config, name: str) -> str:
+        from labb.server import github_apps
+        app_id, user_id = _who(config)
+        made = github_apps.create_repo(app_id, user_id, name)
+        return (f"Made the private repository {made['repo']} ({made['url']}) and pushed {made['files']} files to "
+                f"{made['branch']}; each good build is pushed there by itself.")
+
+    def connect_github_repo(self, config, repo: str) -> str:
+        from labb.server import github_apps
+        app_id, user_id = _who(config)
+        made = github_apps.connect_repo(app_id, user_id, repo)
+        if not made["own"]:
+            unpushed = made["unpushed"]
+            counts = ", ".join(f"{len(paths)} {kind}" for kind, paths in unpushed.items() if paths) or "none"
+            return (f"Connected to {made['repo']} ({made['branch']}), which has code of its own: nothing was pushed. The app's "
+                    f"files differ from it ({counts}): open_pull_request gives them back as a pull request, when the user asks.")
+        taken = f" Took {', '.join(made['taken'])} from GitHub into the app." if made["taken"] else ""
+        return (f"Connected to {made['repo']} and pushed {made['files']} files to {made['branch']} ({made['url']}); each good "
+                f"build is pushed there by itself.{taken}")
+
+    def push_to_github(self, config, message: str, how: str = "main") -> str:
+        from labb.server import github_apps
+        app_id, user_id = _who(config)
+        pushed = github_apps.push(app_id, user_id, message, how)
+        counts = ", ".join(f"{n} {kind}" for kind, n in pushed["files"].items() if n)
+        if pushed.get("how") == "pull_request":
+            return f"Pushed {counts} to {pushed['branch']}: pull request #{pushed['number']}, {pushed['url']}"
+        return f"Pushed {counts} to {pushed['branch']} as one commit: {pushed['url']}"
 
     def open_pull_request(self, config, title: str, description: str) -> str:
         from labb.server import github_apps
@@ -296,10 +426,17 @@ class Backend:
         found = call("GET", f"/apps/{app_id}/versions", user_id).json()
         lines = []
         if found["unsaved"]:
-            lines.append(f"Changed since the last version (not built): {', '.join(found['unsaved'])}")
+            lines.append(f"Changed since the current version (saved when this reply ends): {', '.join(found['unsaved'])}")
+        line = lambda v, mark: (f"{mark}{v['id'][:12]}  {v['at']}  {v['message']}  ("
+                                + (", ".join(v["files"][:6]) + (f" and {len(v['files']) - 6} more" if len(v["files"]) > 6 else "")
+                                   or "no files") + ")")
         for v in found["versions"][:30]:
-            files = ", ".join(v["files"][:6]) + (f" and {len(v['files']) - 6} more" if len(v["files"]) > 6 else "")
-            lines.append(f"{v['id'][:12]}  {v['at']}  {v['message']}  ({files or 'no files'})")
+            lines.append(line(v, "* " if v.get("current") else ("> " if v.get("ahead") else "  ")))
+        if any(v.get("ahead") for v in found["versions"]):
+            lines.append("* is where the files are; > are newer versions to go forward to (restore_app_version).")
+        for aside in found.get("aside", [])[:3]:
+            lines.append("Set aside (a change was saved while back before them; still there to go to):")
+            lines += [line(v, "  ") for v in aside["versions"][:5]]
         return "\n".join(lines) or "No versions yet."
 
     def _version(self, app_id: str, user_id: str, version: str) -> str:
@@ -307,7 +444,9 @@ class Backend:
         version = version.strip().lower()
         if len(version) < 7:
             raise ValueError("give at least the first 7 characters of the version, as app_history lists it")
-        matches = [v["id"] for v in call("GET", f"/apps/{app_id}/versions", user_id).json()["versions"] if v["id"].startswith(version)]
+        found = call("GET", f"/apps/{app_id}/versions", user_id).json()
+        listed = found["versions"] + [v for aside in found.get("aside", []) for v in aside["versions"]]
+        matches = [v["id"] for v in listed if v["id"].startswith(version)]
         if len(matches) != 1:
             raise ValueError(f"no single version starts with {version!r}: see app_history")
         return matches[0]
@@ -323,16 +462,37 @@ class Backend:
     def restore(self, config, version: str) -> str:
         app_id, user_id = _who(config)
         full = self._version(app_id, user_id, version)
-        call("POST", f"/apps/{app_id}/versions/{full}/restore", user_id)
-        return (f"The files are as they were in {full[:12]} again (saved as a new version; changes not built were kept in "
-                "one before). Build the app to run them.")
+        moved = call("POST", f"/apps/{app_id}/versions/{full}/go", user_id).json()
+        ahead = sum(1 for v in moved["versions"] if v.get("ahead"))
+        kept = " (changes not saved yet were saved as a version first)" if moved.get("saved") else ""
+        return (f"The files are as they were in {full[:12]} again{kept}: the page goes live by itself; build the app "
+                "to run its server." + (f" {ahead} newer version{'s' if ahead != 1 else ''} can be gone forward to again "
+                                        "with restore_app_version." if ahead else ""))
+
+    def list_uploads(self, config) -> str:
+        app_id, user_id = _who(config)
+        found = call("GET", f"/apps/{app_id}/uploads", user_id).json()
+        lines = [f"{u['path']} ({sized(u['size'])}, {u['at']})" for u in found["uploads"]]
+        return "\n".join(lines or ["Nothing uploaded."]) + f"\nRoom for uploads now: {sized(found['room'])}."
+
+    def read_upload(self, config, name: str, start_line: int = 1, end_line: int = 0) -> str:
+        app_id, user_id = _who(config)
+        found = call("GET", f"/apps/{app_id}/uploads/{quote(name, safe='')}", user_id,
+                     params={"start_line": start_line, "end_line": end_line}).json()
+        return app_toolset.cut(upload_view(found, numbered=True))
+
+    def copy_upload(self, config, name: str, to: str) -> str:
+        app_id, user_id = _who(config)
+        copied = call("POST", f"/apps/{app_id}/uploads/{quote(name, safe='')}/copy", user_id, json={"to": to}).json()
+        return (f"Copied to {copied['path']} ({sized(copied['size'])})" + (": the page goes live by itself."
+                if copied["path"].startswith("frontend/") else ": build_app to use it in the server."))
 
     def db_schema(self, config) -> str:
         app_id, user_id = _who(config)
         found = call("GET", f"/apps/{app_id}/database", user_id).json()
         if not found.get("enabled"):
-            return ("It has no database. The user turns one on, on its page (Settings → Database, or the Database tab); "
-                    "then it gets DATABASE_URL." if found.get("available") else "This server has no databases for apps.")
+            return ("It has no database: turn_on_database gives it one (DATABASE_URL), as does its page's Database tab."
+                    if found.get("available") else "This server has no databases for apps.")
         lines = [f"Database {found['name']}: {found['size']:,} of {found['limit']:,} bytes."]
         api = found.get("api") or {}
         if api.get("enabled"):
@@ -341,7 +501,7 @@ class Backend:
                          f"/auth/ sign-in for its own users ({users:,} so far; new ones "
                          f"{'can' if api.get('signups') else 'can not'} sign up), /client.js for its pages.")
         else:
-            lines.append("Its API is off (the user turns it on, on its Database tab). Migrations can still refer to "
+            lines.append("Its API is off (turn_on_database_api turns it on). Migrations can still refer to "
                          "auth.users and auth.uid().")
         applied = [m["name"] for m in found["migrations"]]
         lines.append(f"Migrations applied: {', '.join(applied) or 'none'}" + (f"; not yet (build to apply): {', '.join(found['pending'])}" if found["pending"] else ""))

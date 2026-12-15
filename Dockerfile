@@ -55,6 +55,9 @@ RUN ln -s ../lib/node_modules/npm/bin/npm-cli.js /usr/local/bin/npm \
 RUN apt-get update && apt-get install -y --no-install-recommends git && rm -rf /var/lib/apt/lists/* \
  && useradd --create-home --uid 1000 labb \
  && mkdir -p /app/data /home/labb/.cache && chown labb:labb /app/data /home/labb/.cache
+# Claude Code's CLI, for the claude-code provider (claude_code.py): the SDK starts it for each
+# reply, and it signs in to the Claude plan through ~/.claude, which compose mounts
+RUN npm install -g --no-fund --no-audit @anthropic-ai/claude-code@2.1.332
 # What npx and uvx download for MCP servers, kept in one place (compose keeps it in a volume)
 ENV NPM_CONFIG_CACHE=/home/labb/.cache/npm \
     NPM_CONFIG_UPDATE_NOTIFIER=false \

@@ -254,7 +254,7 @@ def test_starters(http):
     python = starter_files("python")
     assert {"backend/main.py", "backend/Dockerfile", "db/migrations/0001_items.sql", "frontend/src/App.jsx",
             "frontend/src/lib/api.js", "frontend/src/components/ui/card.jsx"} <= python and "Dockerfile" not in python
-    assert {"backend/server.js", "backend/Dockerfile", "db/migrations/0001_items.sql"} <= starter_files("node")
+    assert {"backend/server.ts", "backend/tsconfig.json", "backend/Dockerfile", "db/migrations/0001_items.sql"} <= starter_files("node")
 
 
 def html_of(http, app) -> str:
@@ -570,7 +570,16 @@ def test_labbs_helper_goes_into_the_app(http):
     assert written["path"] == "labb.py"
     content = http.get(f"/apps/{app['id']}/files/labb.py", params={"owner": "u1"}).json()["content"]
     assert "def ask(" in content and "/app-api/ask" in content
-    assert http.post(f"/apps/{app['id']}/labb-helper", params={"owner": "u1", "language": "node"}).json()["path"] == "labb.js"
+    assert http.post(f"/apps/{app['id']}/labb-helper", params={"owner": "u1", "language": "node"}).json()["path"] == "labb.ts"
+    # Node's is TypeScript, as the starter's server is; JavaScript for a server from before that
+    node = http.post("/apps", json={"owner": "u1", "name": "Js", "starter": "node"}).json()
+    helper = http.post(f"/apps/{node['id']}/labb-helper", params={"owner": "u1", "language": "node"}).json()
+    assert helper["path"] == "backend/labb.ts"
+    assert "export const ask" in http.get(f"/apps/{node['id']}/files/backend/labb.ts", params={"owner": "u1"}).json()["content"]
+    http.delete(f"/apps/{node['id']}/files/backend/tsconfig.json", params={"owner": "u1"})
+    http.put(f"/apps/{node['id']}/files/backend/server.js", params={"owner": "u1"}, json={"content": "require('./labb');\n"})
+    assert http.post(f"/apps/{node['id']}/labb-helper", params={"owner": "u1", "language": "node"}).json()["path"] == "backend/labb.js"
+    assert "module.exports" in http.get(f"/apps/{node['id']}/files/backend/labb.js", params={"owner": "u1"}).json()["content"]
     python = http.post("/apps", json={"owner": "u1", "name": "Py", "starter": "python"}).json()
     assert http.post(f"/apps/{python['id']}/labb-helper", params={"owner": "u1", "language": "python"}).json()["path"] == "backend/labb.py"
     assert http.post(f"/apps/{app['id']}/labb-helper", params={"owner": "u1", "language": "cobol"}).status_code == 400
@@ -653,7 +662,7 @@ def test_a_failed_build_is_a_version_too(http):
     assert versions_of(http, app).json()["versions"][0]["message"] == "Build 2 (didn't build)"
 
 
-def test_restoring_a_version_keeps_what_wasnt_saved(http):
+def test_going_back_keeps_what_wasnt_saved(http):
     app = made(http, starter="react")
     owner = {"owner": "u1"}
     original = versions_of(http, app).json()["versions"][0]["id"]
@@ -662,18 +671,82 @@ def test_restoring_a_version_keeps_what_wasnt_saved(http):
     http.post(f"/apps/{app['id']}/build", params=owner)
     # A change not built yet
     http.put(f"/apps/{app['id']}/files/frontend/src/App.jsx", params=owner, json={"content": "// mine\n"})
-    restored = http.post(f"/apps/{app['id']}/versions/{original}/restore", params=owner).json()
-    messages = [v["message"] for v in restored["versions"]]
-    assert messages[0].startswith(f"Back to {original[:8]} (Made from the react starter)")
-    assert messages[1] == "Changes not built yet, kept before going back" and restored["unsaved"] == []
+    back = http.post(f"/apps/{app['id']}/versions/{original}/restore", params=owner).json()
+    messages = [v["message"] for v in back["versions"]]
+    # No commit for going back: the unsaved change is saved first, and the newer ones are ahead
+    assert messages == ["Changes not saved yet, kept before moving in the history", "Build 2", "Made from the react starter"]
+    assert back["current"] == original and [v["ahead"] for v in back["versions"]] == [True, True, False]
+    assert back["versions"][2]["current"] and back["unsaved"] == [] and back["saved"] == back["versions"][0]["id"]
     # The files are as they were: the new one gone (and its folder), the changed ones back
     paths = {f["path"] for f in http.get(f"/apps/{app['id']}/files", params=owner).json()}
     assert paths == REACT_FILES
     assert not (spawner.sources.source(app["id"]) / "frontend" / "extra").exists()
     assert "{{APP_NAME}}" not in http.get(f"/apps/{app['id']}/files/frontend/index.html", params=owner).json()["content"]
-    # And the change not built is in its version, to go back to
-    kept = restored["versions"][1]["id"]
+    # And the change not built is in its version, to go forward to
+    kept = back["versions"][0]["id"]
     assert "+// mine" in http.get(f"/apps/{app['id']}/versions/{kept}/diff", params=owner).json()["diff"]
+    forward = http.post(f"/apps/{app['id']}/versions/{kept}/go", params=owner).json()
+    assert forward["current"] == kept and not any(v["ahead"] for v in forward["versions"]) and forward["saved"] is None
+    assert http.get(f"/apps/{app['id']}/files/frontend/src/App.jsx", params=owner).json()["content"] == "// mine\n"
+
+
+def test_a_change_while_back_sets_the_newer_versions_aside(http):
+    app = made(http, starter="react")
+    owner = {"owner": "u1"}
+    save = lambda message: http.post(f"/apps/{app['id']}/versions", params=owner, json={"message": message}).json()
+    write = lambda text: http.put(f"/apps/{app['id']}/files/frontend/src/App.jsx", params=owner, json={"content": text})
+    write("one")
+    one = save("Add one\n\nSession: app-x")
+    assert one["version"] and one["versions"][0]["message"] == "Add one" and one["versions"][0]["details"] == "Session: app-x"
+    assert save("Nothing new")["version"] is None
+    write("two")
+    two = save("Add two")["version"]
+    # Back one, and a new change from there
+    http.post(f"/apps/{app['id']}/versions/{one['version']}/go", params=owner)
+    write("three")
+    three = save("Add three")
+    assert [v["message"] for v in three["versions"]] == ["Add three", "Add one", "Made from the react starter"]
+    assert [[v["message"] for v in line["versions"]] for line in three["aside"]] == [["Add two"]]
+    # A version set aside can be gone to: its line is the history again, and this one goes aside
+    there = http.post(f"/apps/{app['id']}/versions/{two}/go", params=owner).json()
+    assert there["current"] == two and [v["message"] for v in there["versions"]][:2] == ["Add two", "Add one"]
+    assert [[v["message"] for v in line["versions"]] for line in there["aside"]] == [["Add three"]]
+    assert http.get(f"/apps/{app['id']}/files/frontend/src/App.jsx", params=owner).json()["content"] == "two"
+
+
+def test_what_a_push_takes_is_whats_after_the_last_push(http):
+    app = made(http, starter="react")
+    owner = {"owner": "u1"}
+    save = lambda message: http.post(f"/apps/{app['id']}/versions", params=owner, json={"message": message}).json()["version"]
+    write = lambda text: http.put(f"/apps/{app['id']}/files/frontend/src/App.jsx", params=owner, json={"content": text})
+    unpushed = lambda: http.get(f"/apps/{app['id']}/versions/unpushed", params=owner).json()
+    # Never pushed: all of it
+    assert [v["message"] for v in unpushed()["versions"]] == ["Made from the react starter"] and unpushed()["pushed"] is None
+    first = versions_of(http, app).json()["versions"][0]["id"]
+    assert http.post(f"/apps/{app['id']}/versions/{first}/pushed", params=owner).json() == {"pushed": first}
+    write("one")
+    save("Add one")
+    write("two")
+    two = save("Add two")
+    write("not saved")
+    found = unpushed()
+    assert [v["message"] for v in found["versions"]] == ["Add one", "Add two"] and found["unsaved"] == ["frontend/src/App.jsx"]
+    diff = http.get(f"/apps/{app['id']}/versions/unpushed/diff", params=owner).json()["diff"]
+    assert "+not saved" in diff and "+one" not in diff
+    assert versions_of(http, app).json()["pushed"] == first
+    # Gone back before the push: nothing after it
+    http.post(f"/apps/{app['id']}/versions/{first}/go", params=owner)
+    assert unpushed()["versions"] == []
+    http.post(f"/apps/{app['id']}/versions/{two}/go", params=owner)
+    assert http.post(f"/apps/{app['id']}/versions/{'0' * 40}/pushed", params=owner).status_code == 404
+
+
+def test_a_build_in_a_chats_reply_leaves_saving_to_the_reply(http):
+    app = made(http, starter="react")
+    http.put(f"/apps/{app['id']}/files/frontend/src/App.jsx", params={"owner": "u1"}, json={"content": "x"})
+    http.post(f"/apps/{app['id']}/build", params={"owner": "u1", "save": False})
+    found = versions_of(http, app).json()
+    assert len(found["versions"]) == 1 and found["unsaved"] == ["frontend/src/App.jsx"]
 
 
 def test_versions_are_the_owners_and_must_be_real(http):
@@ -1096,3 +1169,78 @@ def test_an_apps_files_download_without_their_history(http, docker):
     assert sorted(names) == ["app/Dockerfile", "app/src/app.py"]
     full = http.get(f"/apps/{app['id']}/source/download", params={"owner": "u1"})
     assert any(n.startswith("app/.git/") for n in zipfile.ZipFile(io.BytesIO(full.content)).namelist())
+
+
+def test_an_upload_goes_to_the_apps_data_and_can_be_read_in_parts(http, docker):
+    app = made(http)
+    me = {"owner": "u1"}
+    rows = "".join(f"{n},item {n}\n" for n in range(1, 1001)).encode()
+    sent = http.put(f"/apps/{app['id']}/uploads/items.csv", params=me, content=rows).json()
+    assert sent == {"name": "items.csv", "path": "/data/uploads/items.csv", "size": len(rows)}
+    assert (spawner.appdata.data_dir(app["id"]) / "uploads" / "items.csv").read_bytes() == rows
+    assert [u["name"] for u in http.get(f"/apps/{app['id']}/uploads", params=me).json()["uploads"]] == ["items.csv"]
+    # Text: its lines, from where asked, and how many there are
+    seen = http.get(f"/apps/{app['id']}/uploads/items.csv", params={**me, "start_line": 500, "end_line": 502}).json()
+    assert seen["kind"] == "text" and seen["lines"] == ["500,item 500", "501,item 501", "502,item 502"]
+    assert seen["total_lines"] == 1000
+    # An archive: what's in it
+    import io
+    import zipfile
+    packed = io.BytesIO()
+    with zipfile.ZipFile(packed, "w") as archive:
+        archive.writestr("photos/a.jpg", b"\xff\xd8\xff" + b"\x00" * 100)
+    http.put(f"/apps/{app['id']}/uploads/photos.zip", params=me, content=packed.getvalue()).raise_for_status()
+    zipped = http.get(f"/apps/{app['id']}/uploads/photos.zip", params=me).json()
+    assert zipped["kind"] == "zip archive" and zipped["files"] == [{"name": "photos/a.jpg", "size": 103}]
+    # Copied into its files; then gone
+    assert http.post(f"/apps/{app['id']}/uploads/items.csv/copy", params=me, json={"to": "backend/seed.csv"}).json() == \
+        {"path": "backend/seed.csv", "size": len(rows)}
+    assert (spawner.sources.source(app["id"]) / "backend" / "seed.csv").read_bytes() == rows
+    assert http.delete(f"/apps/{app['id']}/uploads/items.csv", params=me).status_code == 204
+    assert http.get(f"/apps/{app['id']}/uploads/items.csv", params=me).status_code == 404
+    # Only the owner's, and only a plain name
+    assert http.put(f"/apps/{app['id']}/uploads/x.csv", params={"owner": "u2"}, content=b"x").status_code == 404
+    assert http.put(f"/apps/{app['id']}/uploads/.env", params=me, content=b"x").status_code == 400
+    assert http.post(f"/apps/{app['id']}/uploads/photos.zip/copy", params=me, json={"to": "../../x"}).status_code == 400
+
+
+def test_an_upload_fits_the_limits(http, docker, monkeypatch):
+    app = made(http)
+    me = {"owner": "u1"}
+    monkeypatch.setattr(spawner.uploads, "MAX_UPLOAD", 1000)
+    refused = http.put(f"/apps/{app['id']}/uploads/big.bin", params=me, content=b"x" * 1001)
+    assert refused.status_code == 413 and "upload size" in refused.json()["detail"]
+    # Nothing half written is left
+    assert not list((spawner.sources.DATA / ".incoming").iterdir())
+    monkeypatch.setattr(spawner.uploads, "MAX_UPLOAD", 10_000)
+    monkeypatch.setattr(spawner.appdata, "DATA_LIMIT", 3000)
+    (spawner.appdata.data_dir(app["id"]) / "app.db").write_bytes(b"x" * 2500)
+    assert http.put(f"/apps/{app['id']}/uploads/big.bin", params=me, content=b"x" * 600).status_code == 413
+    assert http.put(f"/apps/{app['id']}/uploads/small.bin", params=me, content=b"\x00" * 400).status_code == 200
+    # Too big for the app's files: kept in /data
+    monkeypatch.setattr(spawner.sources, "MAX_FILE", 100)
+    copied = http.post(f"/apps/{app['id']}/uploads/small.bin/copy", params=me, json={"to": "frontend/public/x.bin"})
+    assert copied.status_code == 413 and "keep it in /data" in copied.json()["detail"]
+
+
+def test_an_upload_never_follows_the_apps_links(http, docker, tmp_path):
+    app = made(http)
+    me = {"owner": "u1"}
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "secret.txt").write_text("not the app's")
+    data = spawner.appdata.ensure_data(app["id"])
+    # The app made /data/uploads a link out of its folder
+    (data / "uploads").symlink_to(outside)
+    assert http.put(f"/apps/{app['id']}/uploads/x.txt", params=me, content=b"hi").status_code == 409
+    assert http.get(f"/apps/{app['id']}/uploads/secret.txt", params=me).status_code == 409
+    assert not (outside / "x.txt").exists()
+    # Or a link in place of a file
+    (data / "uploads").unlink()
+    (data / "uploads").mkdir()
+    (data / "uploads" / "peek.txt").symlink_to(outside / "secret.txt")
+    assert http.get(f"/apps/{app['id']}/uploads/peek.txt", params=me).status_code == 404
+    assert http.post(f"/apps/{app['id']}/uploads/peek.txt/copy", params=me, json={"to": "x.txt"}).status_code == 404
+    # Uploading over it replaces the link, not the file it points at
+    http.put(f"/apps/{app['id']}/uploads/peek.txt", params=me, content=b"new").raise_for_status()
+    assert (outside / "secret.txt").read_text() == "not the app's" and (data / "uploads" / "peek.txt").read_bytes() == b"new"

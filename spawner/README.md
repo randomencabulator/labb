@@ -2,7 +2,7 @@
 
 Starts and stops labb's apps, and builds them. Each app is its own files, made from a starter in
 `starters/`: its page in `frontend/` (React with shadcn/ui, the same for every starter and kept once in
-`starters/_frontend/`), and, with `python` (FastAPI) and `node` (Express), its server in `backend/`
+`starters/_frontend/`), and, with `python` (FastAPI) and `node` (Express in TypeScript), its server in `backend/`
 (`react` is a page only; `blank` is a single plain `frontend/index.html`, served as it is with no build). `_frontend/choices.json` is what a new app is asked about its look (colours,
 spacing and shadows, font); the answers fill `{{COLOR}}`, `{{STYLE}}` and `{{FONT}}` in its `index.html`.
 
@@ -48,15 +48,21 @@ All but `/health` need `Authorization: Bearer <token>`. The server sends whose a
 | `PUT /apps/{id}/settings?owner= {"variables"}` | replace them (a secret with a null value keeps it); the app starts again with them |
 | `GET /apps/{id}/data/download?owner=` | its `/data`, as a tar |
 | `PUT /apps/{id}/labb?owner= {"env"}` | the server's: `LABB_URL` and `LABB_API_KEY` for an app that may use labb (null: none); kept encrypted, never given back; it restarts with them |
-| `GET /apps/{id}/versions?owner=` | its versions (`versions.py`: git, one at each build), newest first, and `unsaved` files |
-| `GET /apps/{id}/versions/{version}/diff`, `…/versions/unsaved/diff` | what a version changed, or what changed since the last |
-| `POST /apps/{id}/versions/{version}/restore?owner=` | its files as they were then, saved as a new version |
+| `GET /apps/{id}/versions?owner=` | its versions (`versions.py`: git), newest first, with `current` (where the files are), `ahead` ones (undone, to go forward to), `aside` lines, `pushed`, and `unsaved` files |
+| `PUT /apps/{id}/uploads/{name}?owner=` | the body (streamed) kept as `/data/uploads/<name>` in the app (`uploads.py`: through descriptors, never the app's links) |
+| `GET /apps/{id}/uploads`, `GET …/uploads/{name}?start_line=&end_line=` | its uploads and the room left; one upload's lines, an archive's files, or what kind of file it is |
+| `POST /apps/{id}/uploads/{name}/copy` `{to}`, `DELETE …/uploads/{name}` | an upload copied into the app's files (within their limits); one removed |
+| `POST /apps/{id}/versions?owner=` | the files saved as a version with `{message}` (labb's, at the end of a chat reply); `version` is None if nothing changed |
+| `GET /apps/{id}/versions/{version}/diff`, `…/versions/unsaved/diff` | what a version changed, or what changed since the current one |
+| `POST /apps/{id}/versions/{version}/go?owner=` (`…/restore`, its old name) | the files moved to that version, back or forward (undo and redo), or to one set aside; changes not saved are saved first |
+| `GET /apps/{id}/versions/unpushed`, `…/versions/unpushed/diff` | what a push to GitHub takes: the versions since the last one pushed, and the files against it as one diff |
+| `POST /apps/{id}/versions/{version}/pushed?owner=` | that version is what GitHub has now |
 | `GET`, `POST`, `DELETE /apps/{id}/database?owner=` | its database (`database.py`): what's in it; make it (DATABASE_URL); drop it |
 | `GET /apps/{id}/database/rows?owner=&table=&schema=&offset=&limit=`, `POST …/database/query {"sql", "write"}`, `GET …/database/dump` | read it (read-only unless `write`), and dump it as SQL |
 | `POST`, `DELETE /apps/{id}/api?owner=` | its API (`backend/`: PostgREST behind a gateway) at its port + `APP_API_PORT_OFFSET` (100): `/rest/…`, `/auth/…` sign-in for its own users, `/client.js` |
 | `PATCH /apps/{id}/api?owner=` `{"signups"}` | whether new users may sign up on it |
 | `GET /apps/{id}/users?owner=&offset=`, `PATCH`, `DELETE /apps/{id}/users/{user}?owner=` | its own users: listed, disabled (`{"disabled"}`, signed out at once) or removed |
-| `POST /apps/{id}/labb-helper?owner=&language=` | `labb.py` (`python`) or `labb.js` (`node`) from the starters, into the app's `backend/` (its top folder, for an app from before `backend/`) |
+| `POST /apps/{id}/labb-helper?owner=&language=` | `labb.py` (`python`) or `labb.ts` (`node`; `labb.js`, from `starters/_helpers/`, for a server still in JavaScript: `server.js` and no `tsconfig.json`) from the starters, into the app's `backend/` (its top folder, for an app from before `backend/`) |
 | `GET /health` | `{"ok", "docker"}` |
 
 **Artifacts** (`artifacts.py`): web pages labb's agent builds in a chat, each a folder of its own,
@@ -97,6 +103,7 @@ network, `http://127.0.0.1:<port>` without).
 | `APP_IDLE_MINUTES` | 0 | stop apps whose container sent and got nothing this long (0: never) |
 | `SPAWNER_DATA` | /data | apps' files (`apps/<id>/src`), data (`apps/<id>/data`), built pages (`apps/<id>/pages`, built in `apps/<id>/page-work`), settings, last builds, and `secret.key` |
 | `APP_DATA_MB` | 1024 | how much an app may keep in `/data`; one past it is stopped |
+| `APP_UPLOAD_MB` | 512 | the largest file someone may upload to an app through its chat (`/data/uploads/`, and within `APP_DATA_MB`) |
 | `APP_BUILD_SECONDS`, `APP_BUILD_MEMORY_MB`, `APP_BUILDS_AT_ONCE` | 600, 1024, 2 | limits on builds |
 | `ARTIFACT_MAX` | 50 | artifacts per person |
 | `ARTIFACT_BUILD_SECONDS`, `ARTIFACT_BUILD_MEMORY_MB` | 180, 2048 | limits on an artifact's build |

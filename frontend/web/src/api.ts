@@ -60,7 +60,9 @@ export type CliSession = { thread_id: string; machine: string; directory: string
 // tools: false when the model can't call tools (search, documents, memories)
 export type Model = { spec: string; name: string; vision: boolean | null; tools?: boolean };
 
-export type Attachment = { name: string; kind: "text" | "image"; data: string; mime_type?: string };
+// `upload`: in an app's chat, a file uploaded to the app (uploadToApp); `data` is its name there, and the
+// message names it without its contents
+export type Attachment = { name: string; kind: "text" | "image" | "upload"; data: string; mime_type?: string; size?: number };
 
 // How much the model thinks before it answers (the server's llm.ANSWER_MODES)
 export type AnswerMode = "fast" | "auto" | "thinking";
@@ -129,6 +131,38 @@ const json = (body: unknown) => ({ headers: { "Content-Type": "application/json"
 export async function api<T>(path: string, init: RequestInit = {}): Promise<T> {
   const response = await check(await request(path, init));
   return (response.status === 204 ? undefined : await response.json()) as T;
+}
+
+/** A file's name as an app keeps it in /data/uploads: letters, digits and a few marks, starting with one of the first two */
+export function uploadName(name: string) {
+  const cleaned = name.replace(/[^A-Za-z0-9 ._()+,=@-]/g, "-").replace(/^[^A-Za-z0-9]+/, "").slice(0, 200);
+  return cleaned || "file";
+}
+
+/** A file put in an app's /data/uploads for its chat, streamed with its progress (0 to 1) as it goes */
+export function uploadToApp(appId: string, file: File, onProgress: (done: number) => void, signal: AbortSignal) {
+  return new Promise<{ name: string; path: string; size: number }>((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    xhr.open("PUT", `/apps/${encodeURIComponent(appId)}/uploads/${encodeURIComponent(uploadName(file.name))}`);
+    xhr.setRequestHeader("X-Labb", "1");
+    xhr.setRequestHeader("Content-Type", "application/octet-stream");
+    xhr.upload.onprogress = event => event.lengthComputable && onProgress(event.loaded / event.total);
+    xhr.onload = () => {
+      if (xhr.status === 401) window.dispatchEvent(new Event(LOGGED_OUT));
+      let body: { detail?: unknown; name: string; path: string; size: number } | null = null;
+      try {
+        body = JSON.parse(xhr.responseText);
+      } catch {
+        // not JSON: said below
+      }
+      if (xhr.status >= 200 && xhr.status < 300 && body) resolve(body);
+      else reject(new Error(`${file.name}: ${typeof body?.detail === "string" ? body.detail : `${xhr.status} ${xhr.statusText}`}`));
+    };
+    xhr.onerror = () => reject(new Error(`${file.name}: the upload broke off`));
+    xhr.onabort = () => reject(new DOMException("Cancelled", "AbortError"));
+    signal.addEventListener("abort", () => xhr.abort(), { once: true });
+    xhr.send(file);
+  });
 }
 
 /** Send a message and call `onEvent` for each event until the reply ends */
@@ -1475,7 +1509,12 @@ export const listApps = () => api<App[]>("/apps");
 // --- Apps from GitHub: a token of the person's, imports, and pull requests (never to main) ---
 export type GitHubRepo = { full_name: string; default_branch: string; private: boolean };
 export type GitHubChanges = { added: string[]; changed: string[]; removed: string[] };
-export type AppGitHub = {
+/** How labb reaches the person's GitHub: a token they gave it for apps, or their account connected in Settings → Integrations */
+export type GitHubVia = "token" | "integration" | null;
+/** An app with no repository on GitHub yet: who labb is on GitHub (null: no access) and a name for a new one */
+export type AppNoGitHub = { repo: null; login: string | null; via: GitHubVia; name: string; legacy: boolean };
+export type AppGitHub = AppNoGitHub | AppGitHubLinked;
+export type AppGitHubLinked = {
   repo: string;
   base_branch: string;
   base_sha: string;
@@ -1485,8 +1524,18 @@ export type AppGitHub = {
   open: boolean;
   // Commits on its branch since its files' one
   behind: number;
+  // A repository labb made for an app made here: pushed straight to its branch (by itself after good builds with auto_push)
+  own: boolean;
+  auto_push: boolean;
+  via: GitHubVia;
+  // Imported from its repository (its own Dockerfile builds it): always linked to it
+  imported: boolean;
+  // What a push takes: the versions since the last push (oldest first), and files changed since the current one
+  versions: Pick<AppVersion, "id" | "message" | "at" | "files">[];
+  pending: string[];
 };
-export const githubToken = () => api<{ login: string | null }>("/github/token");
+// `integration`: whether this server lets people connect GitHub in Settings → Integrations
+export const githubToken = () => api<{ login: string | null; via: GitHubVia; integration: boolean }>("/github/token");
 export const saveGithubToken = (token: string) => api<{ login: string }>("/github/token", { method: "PUT", ...json({ token }) });
 export const forgetGithubToken = () => api<void>("/github/token", { method: "DELETE" });
 export const githubRepos = () => api<GitHubRepo[]>("/github/repos");
@@ -1509,6 +1558,21 @@ export type RunSetup = {
 export const getRunSetup = (id: string) => api<RunSetup>(`/apps/${encodeURIComponent(id)}/run-setup`);
 export const putRunSetup = (id: string, setup: { kind: string; folder: string; spa: boolean; start: string; build: string }) =>
   api<{ written: string[] }>(`/apps/${encodeURIComponent(id)}/run-setup`, { method: "PUT", ...json(setup) });
+export const appCreateRepo = (id: string, name: string, autoPush: boolean) =>
+  api<{ repo: string; url: string; branch: string; commit: string; files: number }>(
+    `/apps/${encodeURIComponent(id)}/github/repo`, { method: "POST", ...json({ name, auto_push: autoPush }) });
+/** An app made here linked to a repository the person has: an empty one becomes its own (pushed to), one with code of its own takes pull requests */
+export const appConnectRepo = (id: string, repo: string, autoPush: boolean) =>
+  api<{ repo: string; url: string; branch: string; own: boolean; files?: number; taken?: string[]; unpushed?: GitHubChanges }>(
+    `/apps/${encodeURIComponent(id)}/github/connect`, { method: "POST", ...json({ repo, auto_push: autoPush }) });
+/** The versions since the last push as one commit: straight onto main (its own repository), or as a pull request */
+export type PushHow = "main" | "pull_request";
+export const appPushToGithub = (id: string, message: string, how: PushHow = "main") =>
+  api<{ url: string; branch: string; commit: string; how: PushHow; number?: number; files: Record<string, number> }>(
+    `/apps/${encodeURIComponent(id)}/github/push`, { method: "POST", ...json({ message, how }) });
+export const appGithubAutoPush = (id: string, autoPush: boolean) =>
+  api<{ auto_push: boolean }>(`/apps/${encodeURIComponent(id)}/github`, { method: "PUT", ...json({ auto_push: autoPush }) });
+export const appForgetGithub = (id: string) => api<void>(`/apps/${encodeURIComponent(id)}/github`, { method: "DELETE" });
 export const appUpdateFromGithub = (id: string) =>
   api<{ base_sha: string; files: number }>(`/apps/${encodeURIComponent(id)}/github/update`, { method: "POST" });
 export const getApp = (id: string) => api<App>(`/apps/${encodeURIComponent(id)}`);
@@ -1566,6 +1630,11 @@ export const appFreshStart = (id: string, thread: string) =>
 // What an app may use of labb, with a key of its own (only its start is shown)
 export type AppLabb = {
   scopes: string[];
+  /** The model its questions go to when they don't name one; null: labb's default (default_model) */
+  model: string | null;
+  default_model: string;
+  /** The models it may ask: the ones the owner's chats can pick */
+  models: { spec: string; name: string }[];
   key: { shown: string; created_at: string; last_used_at: string | null } | null;
   url: string;
   available: { name: string; description: string }[];
@@ -1574,6 +1643,9 @@ export const appLabb = (id: string) => api<AppLabb>(`/apps/${encodeURIComponent(
 /** What it may use; the first time it gets a key (and restarts), none and its key goes */
 export const setAppLabb = (id: string, scopes: string[]) =>
   api<AppLabb>(`/apps/${encodeURIComponent(id)}/labb`, { method: "PUT", ...json({ scopes }) });
+/** The model the app's questions go to when they don't name one (null: labb's default) */
+export const setAppLabbModel = (id: string, model: string | null) =>
+  api<AppLabb>(`/apps/${encodeURIComponent(id)}/labb/model`, { method: "PUT", ...json({ model }) });
 // Who may open an app: anyone, anyone with an account on this labb, or only its owner (labb's
 // sign-in in front of it, where apps have a name each)
 export type AppAccessMode = "anyone" | "labb" | "owner";
@@ -1581,18 +1653,29 @@ export type AppAccess = { mode: AppAccessMode; modes: { name: AppAccessMode; lab
 export const appAccess = (id: string) => api<AppAccess>(`/apps/${encodeURIComponent(id)}/access`);
 export const setAppAccess = (id: string, mode: AppAccessMode) =>
   api<AppAccess>(`/apps/${encodeURIComponent(id)}/access`, { method: "PUT", ...json({ mode, origin: window.location.origin }) });
-// Its versions: one is saved at each build; `unsaved` is the files changed since the last
-export type AppVersion = { id: string; message: string; at: string; files: string[] };
-export const appVersions = (id: string) => api<{ versions: AppVersion[]; unsaved: string[] }>(`/apps/${encodeURIComponent(id)}/versions`);
+// Its versions (git commits): one at the end of each chat reply that changed its files, and at builds from its page.
+// `current` is where its files are; `ahead` ones are newer, to go forward to (undo and redo); `aside` are lines
+// set aside by a change saved while back; `unsaved` is the files changed since the current one.
+export type AppVersion = { id: string; message: string; details?: string; at: string; files: string[]; current?: boolean; ahead?: boolean };
+export type AppHistory = {
+  versions: AppVersion[];
+  aside: { versions: AppVersion[] }[];
+  current: string | null;
+  pushed: string | null;
+  unsaved: string[];
+};
+export const appVersions = (id: string) => api<AppHistory>(`/apps/${encodeURIComponent(id)}/versions`);
+/** The files as they are now saved as a version, with a message */
+export const saveAppVersion = (id: string, message: string) =>
+  api<AppHistory & { version: string | null }>(`/apps/${encodeURIComponent(id)}/versions`, { method: "POST", ...json({ message }) });
+/** The files moved to a version, back or forward (changes not saved are saved first); build to run its server */
+export const goToAppVersion = (id: string, version: string) =>
+  api<AppHistory & { saved: string | null }>(`/apps/${encodeURIComponent(id)}/versions/${encodeURIComponent(version)}/go`, { method: "POST" });
+/** What a push to GitHub changes, as one diff */
+export const appUnpushedDiff = (id: string) => api<{ diff: string }>(`/apps/${encodeURIComponent(id)}/versions/unpushed/diff`);
 /** What a version changed, or ("unsaved") what changed since the last one, as a unified diff */
 export const appVersionDiff = (id: string, version: string) =>
   api<{ diff: string }>(`/apps/${encodeURIComponent(id)}/versions/${encodeURIComponent(version)}/diff`);
-/** Its files as they were in that version, saved as a new one (changes not built are kept first); build to run them */
-export const restoreAppVersion = (id: string, version: string) =>
-  api<{ version: string | null; versions: AppVersion[]; unsaved: string[] }>(
-    `/apps/${encodeURIComponent(id)}/versions/${encodeURIComponent(version)}/restore`,
-    { method: "POST" },
-  );
 // Its database: its own, on the apps' Postgres; tables, migrations, and SQL as the app (read-only unless `write`)
 export type AppTable = {
   schema: string;
