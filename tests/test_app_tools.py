@@ -9,7 +9,7 @@ from fastapi import HTTPException
 
 from labb.server import app_tools, apps
 from labb.tools import apps as app_toolset
-from labb.tools import offered_for
+from labb.tools import offered_for, tools_by_name
 
 APP = "0123456789ab"
 ME, SOMEONE = "user-1", "user-2"
@@ -54,7 +54,7 @@ def spawner(monkeypatch):
                 return httpx.Response(200, json={"ok": False, "error": state["crash"], "log": "Step 1\nSuccessfully built\n", "app": app,
                                                  "before_crashing": state.get("before_crashing", False)})
             if state["fail"]:
-                return httpx.Response(200, json={"ok": False, "error": "exit 1", "log": "Step 1\nboom\nThe build failed: exit 1\n", "app": app})
+                return httpx.Response(200, json={"ok": False, "error": "exit 1", "log": state.get("fail_log") or "Step 1\nboom\nThe build failed: exit 1\n", "app": app})
             state["build"] += 1
             page = state.get("built_page")
             return httpx.Response(200, json={"ok": page is None or page["ok"], "error": None if page is None or page["ok"] else "The page didn't build",
@@ -86,16 +86,27 @@ def spawner(monkeypatch):
             return httpx.Response(200, json={"users": [], "total": 3, "offset": 0})
         if parts[2] == "versions":
             state["asked_versions"] = state.get("asked_versions", 0) + 1
+            if len(parts) == 3 and request.method == "POST":
+                state["committed"] = json.loads(request.content)["message"]
+                return httpx.Response(200, json={"version": None if state.get("nothing_to_commit") else "e" * 40,
+                                                 "versions": [], "aside": [], "unsaved": []})
             if len(parts) == 3:
-                return httpx.Response(200, json={"unsaved": ["app.py"], "versions": [
-                    {"id": "aaaaaaabcccccccccccccccccccccccccccccccc", "message": "Build 2, by labb in its chat", "at": "2026-11-08T17:00:00Z", "files": ["app.py"]},
-                    {"id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "message": "Made from the static starter", "at": "2026-11-08T16:00:00Z", "files": ["Dockerfile", "app.py"]}]})
+                return httpx.Response(200, json={"unsaved": ["app.py"], "aside": [{"versions": [
+                    {"id": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "message": "Set aside", "at": "2026-11-08T16:30:00Z", "files": []}]}],
+                    "versions": [
+                    {"id": "aaaaaaabcccccccccccccccccccccccccccccccc", "message": "Add a list", "at": "2026-11-08T17:00:00Z", "files": ["app.py"],
+                     "current": False, "ahead": True},
+                    {"id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "message": "Made from the static starter", "at": "2026-11-08T16:00:00Z",
+                     "files": ["Dockerfile", "app.py"], "current": True, "ahead": False}]})
             if parts[3] == "unsaved":
                 return httpx.Response(200, json={"diff": "+print(2)"})
             if parts[4] == "diff":
                 return httpx.Response(200, json={"diff": f"diff of {parts[3]}"})
             state["restored"] = parts[3]
-            return httpx.Response(200, json={"version": "d" * 40, "unsaved": [], "versions": []})
+            state["moved"] = parts[4]
+            return httpx.Response(200, json={"saved": None, "unsaved": [], "aside": [], "versions": [
+                {"id": "c" * 40, "message": "Newer", "at": "t", "files": [], "current": False, "ahead": True},
+                {"id": parts[3], "message": "Here", "at": "t", "files": [], "current": True, "ahead": False}]})
         if parts[2] == "labb-helper":
             name = {"python": "labb.py", "node": "labb.js"}[request.url.params["language"]]
             files[name] = "def ask(message): ..."
@@ -192,6 +203,23 @@ def test_a_build_that_crashes_says_what_it_wrote(spawner):
     assert "it was crashing too, so app_logs shows build 1's errors" in use(app_toolset.build_app)
 
 
+def test_a_node_server_whose_types_dont_check_says_where(spawner):
+    spawner["files"]["backend/items.ts"] = "".join(f"line {n}\n" for n in range(1, 31))
+    spawner["state"]["fail"] = True
+    spawner["state"]["fail_log"] = ("Step 7/9 : RUN npx tsc && npm prune --omit=dev\n"
+                                    "items.ts(27,9): error TS2322: Type 'string' is not assignable to type 'number'.\n"
+                                    "items.ts(27,9): error TS2322: Type 'string' is not assignable to type 'number'.\n"
+                                    "server.ts(4,1): error TS2304: Cannot find name 'x'.\n"
+                                    "The command '/bin/sh -c npx tsc' returned a non-zero code: 2\n")
+    failed = use(app_toolset.build_app)
+    assert failed.startswith("The build failed: the server's TypeScript doesn't type-check")
+    # Each error once, then the lines of the first one's file (backend/ is where the Dockerfile ran tsc)
+    assert failed.count("error TS2322") == 1 and "server.ts(4,1): error TS2304" in failed
+    assert "backend/items.ts around line 27:\n23| line 23" in failed and "build 1) still runs" in failed
+    # A crash in a .ts file is found like a .js one's
+    assert app_tools.where_in_app("file:///app/items.ts:12\n  x.boom();\nTypeError: no") == ("items.ts", 12, False)
+
+
 def test_logs_and_looking_show_the_error_a_stack_hides(spawner):
     spawner["state"]["logs"] = NODE_CRASH * 3
     # The last 5 lines are only the stack: the error before them comes first
@@ -251,6 +279,16 @@ def test_javascript_is_checked_with_node(spawner):
     assert "syntax error" in broken and "backend/server.js:" in broken and "SyntaxError" in broken and "    at " not in broken
     assert "syntax error" not in use(app_toolset.write_app_file, path="backend/server.js", content='import x from "y";\nexport default x;\n')
     assert "syntax error" not in use(app_toolset.write_app_file, path="backend/server.js", content='require("http").createServer(() => {}).listen(1);\n')
+
+
+@pytest.mark.skipif(not app_toolset.shutil.which("node"), reason="needs node")
+def test_typescript_is_checked_with_nodes_type_stripper(spawner):
+    broken = use(app_toolset.write_app_file, path="backend/items.ts", content="const a = 1;\nfunction f(x: string {\n}\n")
+    assert "syntax error" in broken and "backend/items.ts:2: SyntaxError" in broken and "The file around line 2:" in broken
+    fine = 'import express, { type Request } from "express";\nimport * as db from "./db.ts";\nconst n: number = 1;\nexport default n;\n'
+    assert "syntax error" not in use(app_toolset.write_app_file, path="backend/items.ts", content=fine)
+    # What Node can't run by leaving the types out
+    assert "enum" in use(app_toolset.write_app_file, path="backend/kinds.ts", content="enum Kind { A, B }\n")
 
 
 def test_someone_elses_app_is_out_of_reach(spawner):
@@ -349,21 +387,41 @@ def test_the_labb_helper_and_whether_the_app_may_use_labb(spawner, monkeypatch):
 
 def test_history_diffs_and_going_back(spawner):
     history = use(app_toolset.app_history)
-    assert history.startswith("Changed since the last version (not built): app.py")
-    assert "aaaaaaabcccc  2026-11-08T17:00:00Z  Build 2, by labb in its chat  (app.py)" in history
+    assert history.startswith("Changed since the current version (saved when this reply ends): app.py")
+    # Where the files are, what's ahead, and what was set aside
+    assert "> aaaaaaabcccc  2026-11-08T17:00:00Z  Add a list  (app.py)" in history
+    assert "* aaaaaaaaaaaa  2026-11-08T16:00:00Z  Made from the static starter" in history
+    assert "Set aside" in history and "bbbbbbbbbbbb" in history
     assert use(app_toolset.app_version_diff, version="unsaved") == "+print(2)"
     assert use(app_toolset.app_version_diff, version="aaaaaaabc") == "diff of aaaaaaabcccccccccccccccccccccccccccccccc"
     # A start that's two versions, or too short, or none
     assert "no single version" in use(app_toolset.app_version_diff, version="a" * 7)
     assert "at least the first 7" in use(app_toolset.restore_app_version, version="ab")
-    assert use(app_toolset.restore_app_version, version="aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa").startswith("The files are as they were in aaaaaaaaaaaa")
-    assert spawner["state"]["restored"] == "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    moved = use(app_toolset.restore_app_version, version="aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")
+    assert moved.startswith("The files are as they were in aaaaaaaaaaaa") and "1 newer version can be gone forward to" in moved
+    assert spawner["state"]["restored"] == "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" and spawner["state"]["moved"] == "go"
+    # One set aside can be gone to as well
+    use(app_toolset.restore_app_version, version="bbbbbbb")
+    assert spawner["state"]["restored"] == "b" * 40
 
 
-def test_a_build_from_the_chat_says_so(spawner):
+def test_a_reply_that_changed_the_app_is_a_commit(spawner):
+    assert app_tools.commit_reply(APP, ME, f"app-{APP}--s1", "Add a dark   mode toggle\nto the header", "Done: it's in the header.",
+                                  "Dark mode") == "e" * 40
+    assert spawner["state"]["committed"] == (f"Add a dark mode toggle to the header\n\nSession: Dark mode (app-{APP}--s1)\n\n"
+                                             "Done: it's in the header.")
+    long = app_tools.commit_message("x" * 200, "y" * 5000, "app-1")
+    subject, _, body = long.partition("\n\n")
+    assert len(subject) == app_tools.SUBJECT_CHARS and subject.endswith("…") and body.startswith("Session: app-1 (app-1)")
+    assert len(body) < app_tools.REPLY_CHARS + 100
+    spawner["state"]["nothing_to_commit"] = True
+    assert app_tools.commit_reply(APP, ME, f"app-{APP}", "Hi", "Hello") is None
+
+
+def test_a_build_from_the_chat_leaves_its_version_to_the_reply(spawner):
     use(app_toolset.build_app)
     build = next(r for r in spawner["state"]["asked"] if r.url.path.endswith("/build"))
-    assert build.url.params["note"] == "by labb in its chat"
+    assert build.url.params["save"] == "false"
 
 
 def test_the_apps_database_for_the_agent(spawner):
@@ -453,3 +511,52 @@ def test_a_python_crash_shows_the_apps_own_frame(spawner):
                                  "ModuleNotFoundError: No module named 'itemz'")
     failed = use(app_toolset.build_app)
     assert "No module named 'itemz'" in failed and "backend/main.py around line 9:" in failed and " 9| line 9" in failed
+
+
+def test_an_app_chats_reply_is_committed_before_its_done(monkeypatch):
+    from labb.server import app as server
+    made, seen = [], []
+    monkeypatch.setattr(server.app_tools, "commit_reply", lambda *args: made.append((args, len(seen))))
+    monkeypatch.setattr(server.chats, "list_chats", lambda user_id: [{"thread_id": f"app-{APP}--s1", "title": "Dark mode"}])
+    emit = server.app_reply_emitter(APP, ME, f"app-{APP}--s1", "Add dark mode", seen.append)
+    for event in ({"type": "token", "content": "Let me look."}, {"type": "tool_call", "name": "build_app"},
+                  {"type": "token", "content": "Done: "}, {"type": "token", "content": "it's in the header."}):
+        emit(event)
+    emit({"type": "done", "stats": {}})
+    # What the model said after its last tool call is the answer; the commit comes before the page hears `done`
+    assert made == [((APP, ME, f"app-{APP}--s1", "Add dark mode", "Done: it's in the header.", "Dark mode"), 4)]
+    assert seen[-1]["type"] == "done"
+    # A stopped reply isn't one: its changes go into the next version
+    stopped = server.app_reply_emitter(APP, ME, f"app-{APP}--s1", "Again", seen.append)
+    stopped({"type": "stopped", "stats": {}})
+    assert len(made) == 1
+
+
+def test_the_chat_reads_part_of_an_upload_and_copies_one_into_the_app(monkeypatch):
+    seen = []
+
+    def call(method, path, user_id, timeout=60, **kwargs):
+        seen.append((method, path, kwargs.get("params"), kwargs.get("json")))
+        request = httpx.Request(method, "http://spawner" + path)
+        if path.endswith("/uploads"):
+            return httpx.Response(200, json={"uploads": [{"name": "a.csv", "path": "/data/uploads/a.csv", "size": 2_500_000,
+                                                          "at": "2026-12-06T10:00:00+00:00"}], "room": 400_000_000}, request=request)
+        if path.endswith("/copy"):
+            return httpx.Response(200, json={"path": kwargs["json"]["to"], "size": 30_000}, request=request)
+        if path.endswith("photos.zip"):
+            return httpx.Response(200, json={"name": "photos.zip", "path": "/data/uploads/photos.zip", "size": 9_000_000,
+                                             "kind": "zip archive", "file_count": 3, "files": [{"name": "a.jpg", "size": 3_000_000}]},
+                                  request=request)
+        return httpx.Response(200, json={"name": "a.csv", "path": "/data/uploads/a.csv", "size": 2_500_000, "kind": "text",
+                                         "start_line": 40, "lines": ["40,x", "41,y"], "total_lines": 90_000}, request=request)
+
+    monkeypatch.setattr(app_tools, "call", call)
+    cfg = {"configurable": {"user_id": ME, "app": {"id": APP}}}
+    assert "/data/uploads/a.csv (2.5 MB" in tools_by_name["list_uploads"].invoke({}, cfg) and "400.0 MB" in tools_by_name["list_uploads"].invoke({}, cfg)
+    read = tools_by_name["read_upload"].invoke({"name": "a.csv", "start_line": 40, "end_line": 41}, cfg)
+    assert read.endswith("90,000 lines), lines 40-41:\n40| 40,x\n41| 41,y")
+    assert seen[-1][2] == {"start_line": 40, "end_line": 41}
+    assert "zip archive, 3 files):\n  a.jpg (3.0 MB)\n  … and 2 more" in tools_by_name["read_upload"].invoke({"name": "photos.zip"}, cfg)
+    copied = tools_by_name["copy_upload"].invoke({"name": "logo.png", "to": "frontend/public/logo.png"}, cfg)
+    assert copied == "Copied to frontend/public/logo.png (30 kB): the page goes live by itself."
+    assert seen[-1][:2] == ("POST", f"/apps/{APP}/uploads/logo.png/copy")

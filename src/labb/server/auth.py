@@ -323,12 +323,14 @@ def update_user(user_id: str, *, role: str | None = None, disabled: bool | None 
 
 def create_session(user_id: str) -> str:
     token = secrets.token_urlsafe(32)
+    # Before the lock: the limits' first read takes it too
+    expires = stamp(now() + timedelta(days=session_days()))
     with lock, conn:
         # Sessions that ran out, which nothing else deletes
         conn.execute("DELETE FROM web_sessions WHERE expires_at < ?", (stamp(now()),))
         conn.execute(
             "INSERT INTO web_sessions (token_hash, user_id, created_at, expires_at) VALUES (?, ?, ?, ?)",
-            (digest(token), user_id, stamp(now()), stamp(now() + timedelta(days=session_days()))),
+            (digest(token), user_id, stamp(now()), expires),
         )
     return token
 

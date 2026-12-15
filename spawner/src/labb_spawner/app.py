@@ -82,6 +82,7 @@ This is the only part of labb with the Docker socket, which is as good as root o
 keep it unpublished, reachable only by the server, with a token (see compose.yaml).
 """
 
+import asyncio
 import hashlib
 import json
 import os
@@ -106,7 +107,7 @@ from pydantic import BaseModel, Field
 
 import re
 
-from labb_spawner import appdata, artifacts, database, limits, pages, sources, system, versions
+from labb_spawner import appdata, artifacts, database, limits, pages, sources, system, uploads, versions
 
 TOKEN_FILE = os.getenv("SPAWNER_TOKEN_FILE", "")
 TOKEN_OWNER = int(os.getenv("SPAWNER_TOKEN_OWNER", "1000"))
@@ -115,9 +116,15 @@ NETWORK = os.getenv("APP_NETWORK", "")
 # Apps' ports, one each, first to last
 FIRST_PORT = int(os.getenv("APP_PORT_FIRST", "9100"))
 LAST_PORT = int(os.getenv("APP_PORT_LAST", "9199"))
-# Whether containers are published on their ports: yes, unless Caddy has them (https)
+# Whether containers are published on their ports: yes, unless Caddy has them (https), or apps have a
+# name each (APP_PUBLIC_URL with {app}): the app router reaches them on the apps' network, and a port
+# of their own would get around labb's sign-in for those behind it. APP_PUBLISH=1 or 0 says.
 _profiles = [p.strip() for p in os.getenv("LABB_PROFILES", "").split(",")]
-PUBLISH = os.getenv("APP_PUBLISH", "0" if "https" in _profiles else "1").strip().lower() not in ("0", "false", "no", "")
+_publish = os.getenv("APP_PUBLISH", "").strip().lower()
+if _publish in ("", "auto"):
+    PUBLISH = "https" not in _profiles and "{app}" not in os.getenv("APP_PUBLIC_URL", "")
+else:
+    PUBLISH = _publish not in ("0", "false", "no")
 # The address they're published on: 0.0.0.0 for the network, 127.0.0.1 for this machine only
 BIND = os.getenv("APP_BIND", "0.0.0.0")
 # Without a network: where the server finds a published app
@@ -213,7 +220,21 @@ _traffic: dict[str, tuple[int, float]] = {}
 
 
 @asynccontextmanager
+def use_disk_for_temporary_files():
+    """Temporary files (Docker's build contexts, which docker-py makes as one, a source download's copy)
+    on the data volume, not /tmp: compose gives the spawner a small /tmp in memory, and an app's files
+    can be far bigger. Emptied when the spawner starts."""
+    import tempfile
+    folder = sources.DATA / ".tmp"
+    shutil.rmtree(folder, ignore_errors=True)
+    folder.mkdir(parents=True, exist_ok=True)
+    tempfile.tempdir = str(folder)
+
+
 async def lifespan(_):
+    # Downloads an import was receiving when the spawner stopped
+    shutil.rmtree(sources.DATA / ".incoming", ignore_errors=True)
+    use_disk_for_temporary_files()
     threading.Thread(target=watch_loop, daemon=True, name="watch").start()
     yield
 
@@ -308,6 +329,8 @@ def describe(container) -> dict:
         "detail": detail(shown, app_id),
         "restarts": int(shown.attrs.get("RestartCount") or 0),
         "server": has_server(container),
+        # Imported (from GitHub): its own Dockerfile builds it, and labb builds no page apart
+        "own_build": sources.builds_itself(app_id),
         # Which page build it serves, so its page can show a new one at once
         "page": (page := pages.last(app_id)).get("served"),
         # How its page's last build went (labb's inbox tells the owner when one fails on its own)
@@ -740,9 +763,11 @@ def where(port: int) -> dict:
 
 def server_dockerfile(app_id: str) -> str | None:
     """What its server is built from: backend/Dockerfile, or a Dockerfile at the top (an app from
-    before pages were built apart); None for an app that's only its page"""
+    before pages were built apart), or for an imported app labb's own .labb/Dockerfile first; None for
+    an app that's only its page (or an imported one with no Dockerfile yet)"""
     root = sources.source(app_id)
-    return next((name for name in ("backend/Dockerfile", "Dockerfile") if (root / name).is_file()), None)
+    names = sources.DOCKERFILES if sources.builds_itself(app_id) else ("backend/Dockerfile", "Dockerfile")
+    return next((name for name in names if (root / name).is_file()), None)
 
 
 def build_image(app_id: str, number: int) -> tuple[bool, str, str | None]:
@@ -750,7 +775,9 @@ def build_image(app_id: str, number: int) -> tuple[bool, str, str | None]:
     without one has nothing to build, which works."""
     lines, error = [], None
     dockerfile = server_dockerfile(app_id)
-    if dockerfile is None:
+    if dockerfile is None and sources.builds_itself(app_id):
+        error = sources.NO_DOCKERFILE
+    elif dockerfile is None:
         lines.append("It has no server (no backend/Dockerfile): it's its page only.\n")
     elif sources.size(app_id) > limits.get("app_source_mb"):
         error = f"The app's files are over {limits.get('app_source_mb') // 1_000_000} MB"
@@ -904,12 +931,22 @@ def remove_named(*names: str):
             pass
 
 
-def start(owner: str, name: str, starter: str, choices: dict[str, str] | None = None) -> dict:
+def start(owner: str, name: str, starter: str, choices: dict[str, str] | None = None, archive: Path | None = None,
+          origin: str = "") -> dict:
+    """A new app, from a starter, or imported from `archive` (a repository's .tar.gz, `origin` saying
+    where from), which its own Dockerfile builds. An imported one is kept when its first build fails,
+    to be fixed in its chat; a starter that doesn't build is a bug, and goes."""
     ensure_network()
     app_id = uuid.uuid4().hex[:12]
     created = datetime.now(UTC).isoformat(timespec="seconds")
-    sources.make(app_id, starter, name, choices)
-    versions.save(app_id, f"Made from the {starter} starter")
+    if archive is not None:
+        sources.make_from_archive(app_id, archive)
+        # What its repository has: nothing of it to push
+        if imported := versions.save(app_id, f"Imported from {origin or 'an archive'}"):
+            versions.mark_pushed(app_id, imported)
+    else:
+        sources.make(app_id, starter, name, choices)
+        versions.save(app_id, f"Made from the {starter} starter")
     if pages.has_page(app_id):
         page = pages.ensure(app_id, build_page)
         if not page["ok"]:
@@ -917,10 +954,12 @@ def start(owner: str, name: str, starter: str, choices: dict[str, str] | None = 
             sources.remove(app_id)
             raise HTTPException(502, f"The {starter} starter's page didn't build: {page['error']}\n{tail_of(page['log'])}".strip())
     ok, log, error = build_image(app_id, 1)
-    if not ok:
+    if not ok and archive is None:
         pages.forget(app_id)
         sources.remove(app_id)
         raise HTTPException(502, f"The {starter} starter didn't build: {error}\n{tail_of(log)}".strip())
+    if archive is not None:
+        sources.save_build(app_id, 1, ok, log, error)
     server = server_image(app_id, 1)
     # Picking its port and starting it go together, so two new apps can't get the same one
     with _starting:
@@ -1166,6 +1205,79 @@ def new_app(body: NewApp):
     return start(body.owner, name, body.starter, body.choices)
 
 
+# A repository's archive, at least this much is taken (its files are checked against the source limits
+# as it's unpacked, so the larger Source size an admin sets is what counts: a compressed archive is never
+# bigger than the files it holds)
+MIN_ARCHIVE = 100_000_000
+
+
+def archive_limit() -> int:
+    """How big an imported repository's .tar.gz may be: the app source limit as an admin set it
+    (Settings → Limits → Source size), or 100 MB if that's smaller"""
+    return max(MIN_ARCHIVE, limits.get("app_source_mb"))
+
+
+async def receive_archive(request: Request) -> Path:
+    """The request's body (a repository's .tar.gz) written to a file on the data volume as it comes, not
+    held in memory (nor in /tmp, which may be memory too): a repository can be far bigger than the
+    spawner may use. 413 past the limit. The caller removes the file."""
+    folder = sources.DATA / ".incoming"
+    folder.mkdir(parents=True, exist_ok=True)
+    path, size, most = folder / f"{uuid.uuid4().hex}.tar.gz", 0, archive_limit()
+    try:
+        with open(path, "wb") as out:
+            async for chunk in request.stream():
+                size += len(chunk)
+                if size > most:
+                    raise HTTPException(413, f"The repository's download is more than {most // 1_000_000:,} MB, the most "
+                                             f"this server takes now: Settings → Limits → Source size is "
+                                             f"{limits.get('app_source_mb') // 1_000_000:,} MB")
+                await asyncio.to_thread(out.write, chunk)
+    except BaseException:
+        path.unlink(missing_ok=True)
+        raise
+    return path
+
+
+@app.post("/apps/import", dependencies=[Depends(authorized)], status_code=201)
+async def import_app(request: Request, owner: str, name: str, origin: str = ""):
+    """A new app from a .tar.gz of a repository (the body), built and run by its own Dockerfile (or labb's
+    .labb/Dockerfile). labb fetches the archive (with the person's GitHub token, which never comes here)
+    and streams it here."""
+    name = " ".join(name.split())[:MAX_NAME]
+    if not name:
+        raise HTTPException(400, "An app needs a name")
+    if len(containers(owner=owner)) >= limits.get("app_count"):
+        raise HTTPException(409, f"You have {limits.get('app_count')} apps already; remove one first")
+    if limits.get("app_total") and len(containers()) >= limits.get("app_total"):
+        raise HTTPException(409, f"This server has its most apps ({limits.get('app_total')}); someone has to remove one first")
+    archive = await receive_archive(request)
+    try:
+        return await asyncio.to_thread(start, owner, name, sources.DEFAULT_STARTER, None, archive, origin[:200])
+    finally:
+        archive.unlink(missing_ok=True)
+
+
+@app.put("/apps/{app_id}/source", dependencies=[Depends(authorized)])
+async def replace_source(app_id: str, request: Request, owner: str, origin: str = ""):
+    """An imported app's files replaced by a newer archive of its repository (the body), saved as a
+    version; build it to run them"""
+    with_source(app_id, owner)
+    archive = await receive_archive(request)
+
+    def swap():
+        versions.save(app_id, "Before updating from its repository")
+        sources.replace_from_archive(app_id, archive)
+        if updated := versions.save(app_id, f"Updated from {origin[:200] or 'its repository'}"):
+            versions.mark_pushed(app_id, updated)
+        return {"files": len(sources.files(app_id))}
+
+    try:
+        return await asyncio.to_thread(swap)
+    finally:
+        archive.unlink(missing_ok=True)
+
+
 @app.get("/starters", dependencies=[Depends(authorized)])
 def list_starters():
     return [{key: s[key] for key in ("name", "title", "description", "choices")} for s in sources.starters()]
@@ -1279,9 +1391,10 @@ def delete_file(app_id: str, path: str, owner: str):
 
 
 @app.post("/apps/{app_id}/build", dependencies=[Depends(authorized)])
-def build_app(app_id: str, owner: str, note: str = ""):
+def build_app(app_id: str, owner: str, note: str = "", save: bool = True):
     """Build the app's files again; if that works, run the new build in its place. The files are
-    saved as a version either way; `note` says who built it, for that version's message."""
+    saved as a version either way, unless not to `save` (a build in a chat's reply: the reply saves
+    them when it ends); `note` says who built it, for that version's message."""
     container = with_source(app_id, owner)
     with _building_lock:
         if app_id in _building:
@@ -1318,7 +1431,8 @@ def build_app(app_id: str, owner: str, note: str = ""):
                 heal(app_id, container)
         finally:
             what = " (crashed on start)" if crash else ("" if built else " (didn't build)")
-            versions.save(app_id, f"Build {number}{what}" + (f", {note[:80]}" if note.strip() else ""))
+            if save:
+                versions.save(app_id, f"Build {number}{what}" + (f", {note[:80]}" if note.strip() else ""))
         server_ok, server_error = ok, error
         if page is not None and not page["ok"]:
             # Its log first: that's what to fix
@@ -1598,20 +1712,27 @@ def put_settings(app_id: str, owner: str, body: Settings):
     return {"app": describe(container), **settings_of(app_id)}
 
 
-# The starters' helpers for calling labb from an app's server
-HELPERS = {"python": ("python", "labb.py"), "node": ("node", "labb.js")}
+# The starters' helpers for calling labb from an app's server, by language: where each is in starters/
+HELPERS = {"python": "python/backend/labb.py", "node": "node/backend/labb.ts"}
+# A Node app from before its server was TypeScript (server.js and no tsconfig.json) gets the JavaScript one
+JS_HELPER = "_helpers/labb.js"
 
 
 @app.post("/apps/{app_id}/labb-helper", dependencies=[Depends(authorized)])
 def add_labb_helper(app_id: str, owner: str, language: str):
-    """labb.py or labb.js, from the starters, into the app's backend/ (or its top folder, for an app
-    from before backend/), replacing one it has"""
+    """labb.py, labb.ts or labb.js, from the starters, into the app's backend/ (or its top folder, for an
+    app from before backend/), replacing one it has"""
     with_source(app_id, owner)
     if language not in HELPERS:
         raise HTTPException(400, f"There's a helper for {' and '.join(HELPERS)}")
-    starter, name = HELPERS[language]
-    target = f"backend/{name}" if (sources.source(app_id) / "backend").is_dir() else name
-    return sources.write(app_id, target, (sources.STARTERS / starter / "backend" / name).read_text())
+    folder = sources.source(app_id)
+    server = folder / "backend" if (folder / "backend").is_dir() else folder
+    helper = HELPERS[language]
+    if language == "node" and not (server / "tsconfig.json").is_file() and (server / "server.js").is_file():
+        helper = JS_HELPER
+    name = Path(helper).name
+    target = f"backend/{name}" if server != folder else name
+    return sources.write(app_id, target, (sources.STARTERS / helper).read_text())
 
 
 @app.put("/apps/{app_id}/labb", dependencies=[Depends(authorized)])
@@ -1620,6 +1741,48 @@ def put_labb(app_id: str, owner: str, body: LabbEnv):
     container = with_source(app_id, owner)
     appdata.set_labb(app_id, body.env)
     return describe(restart_with_settings(app_id, container))
+
+
+# --- Uploads: big files from the app's chat, kept in its /data/uploads (uploads.py) ----------------------
+
+@app.put("/apps/{app_id}/uploads/{name}", dependencies=[Depends(authorized)])
+async def upload(app_id: str, name: str, owner: str, request: Request):
+    """The body kept as /data/uploads/<name>, written as it comes"""
+    await asyncio.to_thread(find, app_id, owner)
+    return await uploads.receive(app_id, name, request.stream())
+
+
+@app.get("/apps/{app_id}/uploads", dependencies=[Depends(authorized)])
+def list_uploads(app_id: str, owner: str):
+    find(app_id, owner)
+    return {"uploads": uploads.listed(app_id), "room": uploads.room(app_id)}
+
+
+@app.get("/apps/{app_id}/uploads/{name}", dependencies=[Depends(authorized)])
+def peek_upload(app_id: str, name: str, owner: str, start_line: int = 1, end_line: int = 0):
+    find(app_id, owner)
+    return uploads.peek(app_id, name, start_line, end_line)
+
+
+class CopyUpload(BaseModel):
+    to: str = Field(min_length=1, max_length=500)
+
+
+@app.post("/apps/{app_id}/uploads/{name}/copy", dependencies=[Depends(authorized)])
+def copy_upload(app_id: str, name: str, owner: str, body: CopyUpload):
+    """An upload copied into the app's files"""
+    with_source(app_id, owner)
+    copied = uploads.copy_to_source(app_id, name, body.to)
+    if copied["path"].startswith(pages.FRONTEND + "/"):
+        page_changed(app_id)
+    return copied
+
+
+@app.delete("/apps/{app_id}/uploads/{name}", dependencies=[Depends(authorized)], status_code=204)
+def delete_upload(app_id: str, name: str, owner: str):
+    find(app_id, owner)
+    uploads.delete(app_id, name)
+    return Response(status_code=204)
 
 
 @app.get("/apps/{app_id}/data/download", dependencies=[Depends(authorized)])
@@ -1646,8 +1809,9 @@ def download_data(app_id: str, owner: str):
 
 
 @app.get("/apps/{app_id}/source/download", dependencies=[Depends(authorized)])
-def download_source(app_id: str, owner: str, name: str = "app"):
-    """Its files with their history as a .git, in a folder `name`, as a zip made as it's sent"""
+def download_source(app_id: str, owner: str, name: str = "app", history: bool = True):
+    """Its files with their history as a .git, in a folder `name`, as a zip made as it's sent; without
+    the history (`history=false`) for labb, which only compares the files with GitHub's"""
     with_source(app_id, owner)
     name = "".join(c if (c.isascii() and c.isalnum()) or c in "-_" else "-" for c in name).strip("-") or "app"
     read, write = os.pipe()
@@ -1655,7 +1819,7 @@ def download_source(app_id: str, owner: str, name: str = "app"):
     def pack():
         with os.fdopen(write, "wb") as out:
             try:
-                versions.pack_source(app_id, out, name)
+                versions.pack_source(app_id, out, name) if history else versions.pack_files(app_id, out, name)
             except (OSError, BrokenPipeError):
                 pass
 
@@ -1696,6 +1860,32 @@ def unsaved_diff(app_id: str, owner: str):
     return {"diff": versions.unsaved_diff(app_id)}
 
 
+class Commit(BaseModel):
+    message: str = Field(min_length=1, max_length=5000)
+
+
+@app.post("/apps/{app_id}/versions", dependencies=[Depends(authorized)])
+def save_version(app_id: str, owner: str, body: Commit):
+    """The files as they are now, saved as a version with `message` (labb's, at the end of a chat reply);
+    `version` is None when nothing changed"""
+    with_source(app_id, owner)
+    return {"version": versions.save(app_id, body.message), **versions.history(app_id)}
+
+
+@app.get("/apps/{app_id}/versions/unpushed", dependencies=[Depends(authorized)])
+def unpushed_versions(app_id: str, owner: str):
+    """What a push to GitHub takes: the versions since the last one pushed, oldest first"""
+    with_source(app_id, owner)
+    return versions.unpushed(app_id)
+
+
+@app.get("/apps/{app_id}/versions/unpushed/diff", dependencies=[Depends(authorized)])
+def unpushed_diff(app_id: str, owner: str):
+    """The files now against the version last pushed, as one diff: what a push changes"""
+    with_source(app_id, owner)
+    return {"diff": versions.unpushed_diff(app_id)}
+
+
 @app.get("/apps/{app_id}/versions/{version}/diff", dependencies=[Depends(authorized)])
 def version_diff(app_id: str, version: str, owner: str):
     with_source(app_id, owner)
@@ -1705,17 +1895,34 @@ def version_diff(app_id: str, version: str, owner: str):
         raise HTTPException(404, "No such version")
 
 
-@app.post("/apps/{app_id}/versions/{version}/restore", dependencies=[Depends(authorized)])
-def restore_version(app_id: str, version: str, owner: str):
-    """Its files as they were in that version (saved as a new one); build to run them"""
+@app.post("/apps/{app_id}/versions/{version}/pushed", dependencies=[Depends(authorized)])
+def version_pushed(app_id: str, version: str, owner: str):
+    """That version is what GitHub has now (labb pushed it)"""
     with_source(app_id, owner)
     try:
-        saved = versions.restore(app_id, checked_version(version))
+        versions.mark_pushed(app_id, checked_version(version))
     except KeyError:
         raise HTTPException(404, "No such version")
-    # Its page as it was then, too (its server, at the next build)
+    return {"pushed": version}
+
+
+@app.post("/apps/{app_id}/versions/{version}/go", dependencies=[Depends(authorized)])
+def go_to_version(app_id: str, version: str, owner: str):
+    """Its files as they were in that version, which becomes the current one (back, forward, or to one
+    set aside; nothing is lost); its page goes live by itself, build for its server"""
+    with_source(app_id, owner)
+    try:
+        saved = versions.go_to(app_id, checked_version(version))
+    except KeyError:
+        raise HTTPException(404, "No such version")
     page_changed(app_id)
-    return {"version": saved, **versions.history(app_id)}
+    return {**saved, **versions.history(app_id)}
+
+
+@app.post("/apps/{app_id}/versions/{version}/restore", dependencies=[Depends(authorized)])
+def restore_version(app_id: str, version: str, owner: str):
+    """`go`, by its old name"""
+    return go_to_version(app_id, version, owner)
 
 
 @app.get("/apps/{app_id}/page", dependencies=[Depends(authorized)])

@@ -23,6 +23,9 @@ jobs:
         with:
           python-version: "3.14"
       - run: uv sync --all-groups --frozen
+      # The app tester's tests drive a real Chromium (tests/test_app_tester.py)
+      - name: Chromium for Playwright
+        run: uv run playwright install --with-deps chromium
       - run: uv run ruff check . crawler sandbox spawner browser sites
       - run: uv run pytest -q
 
@@ -47,6 +50,9 @@ jobs:
         with:
           python-version: "3.14"
       - run: uv sync --all-groups --frozen
+      # The app tester's tests drive a real Chromium (tests/test_app_tester.py)
+      - name: Chromium for Playwright
+        run: uv run playwright install --with-deps chromium
       - run: uv run pytest -q
 
   services:

@@ -12,6 +12,7 @@ import json
 import os
 import re
 import shutil
+import tarfile
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -94,6 +95,96 @@ def make(app_id: str, starter: str, name: str, choices: dict[str, str] | None = 
             path.write_text(text)
 
 
+# What an app is besides its files (next to src/, so its builds never see it): "own_build" for one
+# imported whole (a GitHub repository) that its own Dockerfile builds, with no page built apart
+ABOUT = "app.json"
+# labb's own Dockerfile for an imported app, when its repository has none (or one that doesn't run
+# here): kept out of its pull requests (labb's github_apps never pushes .labb/), so how labb runs it
+# stays labb's. Looked for first.
+LABB_DOCKERFILE = ".labb/Dockerfile"
+DOCKERFILES = (LABB_DOCKERFILE, "backend/Dockerfile", "Dockerfile")
+NO_DOCKERFILE = (f"It has no Dockerfile yet: write {LABB_DOCKERFILE} (labb's own, never in its pull requests), or a "
+                 "Dockerfile at its top to add one to the repository, that builds it and serves it on $PORT (8080); "
+                 "then build it")
+
+
+def about(app_id: str) -> dict:
+    try:
+        return json.loads((folder(app_id) / ABOUT).read_text())
+    except (OSError, ValueError):
+        return {}
+
+
+def builds_itself(app_id: str) -> bool:
+    """An imported app: its Dockerfile builds all of it, and labb builds no page of its own"""
+    return bool(about(app_id).get("own_build"))
+
+
+def _unpack(archive_path: Path, target: Path, strip_top: bool = True):
+    """A .tar.gz's plain files into `target` (GitHub's archive of a repository has everything in one
+    top folder, which `strip_top` leaves out): only files inside it, none of .git, within the source
+    limits. One with no Dockerfile is taken too: its chat writes one (NO_DOCKERFILE)"""
+    count = total = 0
+    # As an admin set them (Settings → Limits), not the built-in defaults
+    most_files, most_bytes = limits.get("app_files"), limits.get("app_source_mb")
+    try:
+        # Read from the file as it goes: a repository can be far bigger than the spawner's memory
+        archive = tarfile.open(name=str(archive_path), mode="r:gz")
+    except (tarfile.TarError, OSError, EOFError):
+        raise HTTPException(400, "That isn't a .tar.gz archive")
+    with archive:
+        for member in archive:
+            parts = member.name.strip("/").split("/")
+            if strip_top:
+                parts = parts[1:]
+            if not parts or not member.isfile():
+                continue
+            if any(part in ("", ".", "..") or "\\" in part for part in parts) or parts[0] == ".git":
+                continue
+            count, total = count + 1, total + member.size
+            if count > most_files:
+                raise HTTPException(400, f"It has more than {most_files:,} files: Settings → Limits → Files per app is "
+                                         f"{most_files:,} now")
+            if total > most_bytes:
+                raise HTTPException(400, f"Its files are more than {most_bytes // 1_000_000:,} MB unpacked: Settings → "
+                                         f"Limits → Source size is {most_bytes // 1_000_000:,} MB now")
+            path = target.joinpath(*parts)
+            path.parent.mkdir(parents=True, exist_ok=True)
+            with archive.extractfile(member) as given, open(path, "wb") as written:
+                shutil.copyfileobj(given, written)
+            if member.mode & 0o111:
+                path.chmod(0o755)
+
+
+def make_from_archive(app_id: str, archive_path: Path, strip_top: bool = True):
+    """A new app's folder from a repository's .tar.gz (a file), which its own Dockerfile builds"""
+    try:
+        _unpack(archive_path, source(app_id), strip_top)
+    except BaseException:
+        remove(app_id)
+        raise
+    (folder(app_id) / ABOUT).write_text(json.dumps({"own_build": True}))
+
+
+def replace_from_archive(app_id: str, archive_path: Path, strip_top: bool = True):
+    """An imported app's files, all of them, as the archive has them now (a newer commit of its
+    repository); nothing changes if the archive won't do"""
+    if not builds_itself(app_id):
+        raise HTTPException(409, "Only an imported app's files are replaced by an archive")
+    fresh = folder(app_id) / "src.new"
+    shutil.rmtree(fresh, ignore_errors=True)
+    try:
+        _unpack(archive_path, fresh, strip_top)
+    except BaseException:
+        shutil.rmtree(fresh, ignore_errors=True)
+        raise
+    old = folder(app_id) / "src.old"
+    shutil.rmtree(old, ignore_errors=True)
+    source(app_id).rename(old)
+    fresh.rename(source(app_id))
+    shutil.rmtree(old, ignore_errors=True)
+
+
 def remove(app_id: str):
     shutil.rmtree(folder(app_id), ignore_errors=True)
 
@@ -102,7 +193,9 @@ def has_source(app_id: str) -> bool:
     """Whether it has files of its own: a page (frontend/), a server (backend/), or a Dockerfile at
     its top (from before pages were built apart)"""
     root = source(app_id)
-    return (root / "frontend").is_dir() or (root / "backend").is_dir() or (root / "Dockerfile").is_file()
+    # An imported one is all its own files, whatever they are
+    return (builds_itself(app_id) and root.is_dir()) or (root / "frontend").is_dir() or (root / "backend").is_dir() \
+        or (root / "Dockerfile").is_file()
 
 
 def inside(app_id: str, relative: str) -> Path:

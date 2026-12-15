@@ -1,8 +1,11 @@
 import { type FormEvent, type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   type App,
+  type AppAccess,
+  type AppAccessMode,
   type AppLabb,
   type AppSettings,
+  type AppHistory,
   type AppVersion,
   type AppDatabase,
   type AppUser,
@@ -36,15 +39,19 @@ import {
   listApps,
   listStarters,
   newAppLabbKey,
+  appAccess,
+  setAppAccess,
   openApp,
   readAppFile,
   removeAppApi,
   removeAppDatabase,
   removeAppUser,
-  restoreAppVersion,
+  goToAppVersion,
+  saveAppVersion,
   searchAppFiles,
   saveAppSettings,
   setAppLabb,
+  setAppLabbModel,
   setAppSignups,
   setAppUserDisabled,
   writeAppFile,
@@ -52,6 +59,9 @@ import {
 import { moment } from "../format";
 import { Link, navigate, pathOf } from "../router";
 import { AppChat } from "./AppChat";
+import { AppWorkflows } from "./AppWorkflows";
+import { GitHubImport, GitHubPanel, RunSetup } from "./GitHubApps";
+import { studio } from "../studioApi";
 import {
   ChatsIcon,
   ChevronDownIcon,
@@ -66,11 +76,13 @@ import {
   MoreIcon,
   PlayIcon,
   RegenerateIcon,
+  StepIcon,
   StopIcon,
   TerminalIcon,
   TrashIcon,
   UsersIcon,
 } from "./Icons";
+import { Diff } from "./Diff";
 import { toast } from "./Toaster";
 import { FileEditor, type FileStore } from "./FileEditor";
 
@@ -102,6 +114,7 @@ export function AppsTab() {
   const [apps, setApps] = useState<App[] | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [naming, setNaming] = useState(false);
+  const [fromGithub, setFromGithub] = useState(false);
   const [name, setName] = useState("");
   const [starters, setStarters] = useState<Starter[]>([]);
   const [starter, setStarter] = useState("react");
@@ -146,12 +159,18 @@ export function AppsTab() {
     <>
       <div className="agents-intro">
         <p className="hint">Each app runs in a container of its own, built from its own files. Open one to use it here.</p>
-        {!naming && (
-          <button type="button" className="primary" onClick={() => setNaming(true)}>
-            New app
-          </button>
+        {!naming && !fromGithub && (
+          <div className="row">
+            <button type="button" className="primary" onClick={() => setNaming(true)}>
+              New app
+            </button>
+            <button type="button" onClick={() => setFromGithub(true)} title="Run a repository of yours here, and give changes back as pull requests">
+              From GitHub
+            </button>
+          </div>
         )}
       </div>
+      {fromGithub && <GitHubImport onMade={app => navigate(pathOf("apps", app.id))} onCancel={() => setFromGithub(false)} />}
       {naming && (
         <form className="app-new" onSubmit={start}>
           <div className="app-new-row">
@@ -209,7 +228,7 @@ export function AppsTab() {
         </form>
       )}
       {error && <div className="problem">{error}</div>}
-      {apps && apps.length === 0 && !naming && <p className="hint">No apps yet.</p>}
+      {apps && apps.length === 0 && !naming && !fromGithub && <p className="hint">No apps yet.</p>}
       <div className="app-tiles">
         {apps?.map(app => (
           <Link key={app.id} to={pathOf("apps", app.id)} className="app-tile">
@@ -344,62 +363,54 @@ function BuildOutput({ build, building, page }: { build: Build | null; building:
   );
 }
 
-/** A unified diff, each line coloured by what it is */
-function Diff({ text }: { text: string }) {
-  if (!text.trim()) return <p className="hint app-message">No changes.</p>;
-  return (
-    <pre className="app-output app-diff" aria-label="What changed">
-      {text.split("\n").map((line, i) => {
-        const kind = line.startsWith("diff --git") || line.startsWith("+++") || line.startsWith("---") || line.startsWith("index ")
-          ? "head"
-          : line.startsWith("@@")
-            ? "hunk"
-            : line.startsWith("+")
-              ? "add"
-              : line.startsWith("-")
-                ? "del"
-                : "";
-        return (
-          <span key={i} className={kind ? `diff-${kind}` : undefined}>
-            {line}
-            {"\n"}
-          </span>
-        );
-      })}
-    </pre>
-  );
-}
-
-/** Its versions (one at each build): what each changed, and going back to one */
-function History({ app, onRestored }: { app: App; onRestored: () => void }) {
-  const [found, setFound] = useState<{ versions: AppVersion[]; unsaved: string[] } | null>(null);
+/** Its versions (git commits: one per chat reply that changed its files, and builds from the page): what each
+ * changed, and moving through them like undo and redo, back and forward */
+function History({ app, refresh, onMoved }: { app: App; refresh: number; onMoved: () => void }) {
+  const [found, setFound] = useState<AppHistory | null>(null);
   const [picked, setPicked] = useState<string | null>(null);
   const [diff, setDiff] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [message, setMessage] = useState("");
 
   const load = useCallback(() => appVersions(app.id).then(setFound, e => toast((e as Error).message)), [app.id]);
-  // Again after each build, which saves a version
+  // Again after each build, and each chat reply (either may save a version)
   useEffect(() => {
     load();
-  }, [load, app.build]);
+  }, [load, app.build, refresh]);
   useEffect(() => {
-    if (!found || picked) return;
-    setPicked(found.unsaved.length ? "unsaved" : (found.versions[0]?.id ?? null));
+    if (!found) return;
+    const listed = [...found.versions, ...found.aside.flatMap(a => a.versions)];
+    if (picked && (picked === "unsaved" ? found.unsaved.length : listed.some(v => v.id === picked))) return;
+    setPicked(found.unsaved.length ? "unsaved" : (found.current ?? found.versions[0]?.id ?? null));
   }, [found, picked]);
   useEffect(() => {
     setDiff(null);
     if (picked) appVersionDiff(app.id, picked).then(d => setDiff(d.diff), e => toast((e as Error).message));
-  }, [app.id, picked]);
+  }, [app.id, picked, found]);
 
-  const restore = async (version: AppVersion) => {
-    if (!window.confirm(`Put ${app.name}'s files back as they were in "${version.message}"? Changes not built yet are kept in a version first. Rebuild afterwards to run them.`)) return;
+  const go = async (version: AppVersion, how: string) => {
     setBusy(true);
     try {
-      const after = await restoreAppVersion(app.id, version.id);
+      const after = await goToAppVersion(app.id, version.id);
       setFound(after);
-      setPicked(after.versions[0]?.id ?? null);
-      onRestored();
-      toast("The files are back as they were: Rebuild to run them");
+      setPicked(version.id);
+      onMoved();
+      toast(`${how}: the page goes live by itself; Rebuild to run its server`);
+    } catch (e) {
+      toast((e as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  };
+  const save = async (event: React.FormEvent) => {
+    event.preventDefault();
+    if (!message.trim()) return;
+    setBusy(true);
+    try {
+      const after = await saveAppVersion(app.id, message.trim());
+      setFound(after);
+      setPicked(after.version ?? after.current);
+      setMessage("");
     } catch (e) {
       toast((e as Error).message);
     } finally {
@@ -409,30 +420,51 @@ function History({ app, onRestored }: { app: App; onRestored: () => void }) {
 
   if (app.legacy) return <p className="hint app-message">This app was made before apps had files of their own, so it has no history.</p>;
   if (!found) return <p className="hint app-message">Loading…</p>;
-  const version = found.versions.find(v => v.id === picked);
+  const at = found.versions.findIndex(v => v.current);
+  // Undo and redo: the one before the current, and the newest one after it
+  const back = at >= 0 ? found.versions[at + 1] : undefined;
+  const forward = at > 0 ? found.versions[at - 1] : undefined;
+  const asideOf = (id: string) => found.aside.some(a => a.versions.some(v => v.id === id));
+  const version = [...found.versions, ...found.aside.flatMap(a => a.versions)].find(v => v.id === picked);
+  const item = (v: AppVersion) => (
+    <li key={v.id} className={v.ahead ? "app-version-ahead" : undefined}>
+      <button type="button" className={picked === v.id ? "on" : undefined} onClick={() => setPicked(v.id)} title={v.files.join("\n")}>
+        <b>{v.message}</b>
+        <span className="muted">
+          {v.current && <span className="app-version-tag">Now</span>}
+          {v.id === found.pushed && <span className="app-version-tag">On GitHub</span>}
+          {moment(v.at)} · {v.files.length} file{v.files.length === 1 ? "" : "s"} · {v.id.slice(0, 8)}
+        </span>
+      </button>
+    </li>
+  );
+  const goLabel = (v: AppVersion) => (asideOf(v.id) ? "Bring this back" : v.ahead ? "Go forward to this" : "Go back to this");
   return (
     <div className="app-files">
       <div className="app-file-list app-versions">
+        <div className="app-version-moves">
+          <button type="button" onClick={() => back && go(back, "Back one version")} disabled={busy || !back}
+            title={back ? `Back to "${back.message}"` : "Nothing before this"}>← Back</button>
+          <button type="button" onClick={() => forward && go(forward, "Forward one version")} disabled={busy || !forward}
+            title={forward ? `Forward to "${forward.message}"` : "Nothing newer"}>Forward →</button>
+        </div>
         <ul>
           {found.unsaved.length > 0 && (
             <li>
               <button type="button" className={picked === "unsaved" ? "on" : undefined} onClick={() => setPicked("unsaved")}>
-                <b>Changes not built yet</b>
+                <b>Changes not saved yet</b>
                 <span className="muted">{found.unsaved.length} file{found.unsaved.length === 1 ? "" : "s"}</span>
               </button>
             </li>
           )}
-          {found.versions.map(v => (
-            <li key={v.id}>
-              <button type="button" className={picked === v.id ? "on" : undefined} onClick={() => setPicked(v.id)} title={v.files.join("\n")}>
-                <b>{v.message}</b>
-                <span className="muted">
-                  {moment(v.at)} · {v.files.length} file{v.files.length === 1 ? "" : "s"} · {v.id.slice(0, 8)}
-                </span>
-              </button>
-            </li>
-          ))}
+          {found.versions.map(item)}
         </ul>
+        {found.aside.length > 0 && (
+          <>
+            <p className="app-version-group muted">Set aside: a change was saved while back before these</p>
+            <ul>{found.aside.flatMap(a => a.versions).map(item)}</ul>
+          </>
+        )}
       </div>
       <div className="app-file">
         {version && (
@@ -441,17 +473,23 @@ function History({ app, onRestored }: { app: App; onRestored: () => void }) {
               <b>{version.message}</b> <span className="muted">{version.files.join(", ")}</span>
             </span>
             <span className="app-bar-gap" />
-            <button type="button" onClick={() => restore(version)} disabled={busy} title="Put the files back as they were in this version">
-              {busy ? "Restoring…" : "Restore this version"}
-            </button>
+            {!version.current && (
+              <button type="button" onClick={() => go(version, goLabel(version))} disabled={busy}
+                title="Put the files as they were in this version; the others stay, to come back to">
+                {busy ? "Moving…" : goLabel(version)}
+              </button>
+            )}
           </div>
         )}
+        {version?.details && <pre className="app-version-details">{version.details}</pre>}
         {picked === "unsaved" && (
-          <div className="app-file-head">
-            <span>
-              <b>Changes not built yet</b> <span className="muted">{found.unsaved.join(", ")}: Rebuild saves them as a version</span>
-            </span>
-          </div>
+          <form className="app-file-head" onSubmit={save}>
+            <span className="muted">{found.unsaved.join(", ")}: saved by itself when a chat reply or a build ends.</span>
+            <span className="app-bar-gap" />
+            <input value={message} onChange={e => setMessage(e.target.value)} maxLength={500} placeholder="What changed"
+              aria-label="The version's message" disabled={busy} />
+            <button type="submit" disabled={busy || !message.trim()}>Save as a version</button>
+          </form>
         )}
         {diff === null ? <p className="hint app-message">Loading…</p> : <Diff text={diff} />}
       </div>
@@ -460,6 +498,60 @@ function History({ app, onRestored }: { app: App; onRestored: () => void }) {
 }
 
 type Row = { key: number; name: string; value: string; secret: boolean; kept: boolean };
+
+/** Who may open the app: anyone, or only people logged in to labb (all of them, or its owner), with
+ * labb's sign-in in front of it instead of one of its own */
+function WhoOpens({ app }: { app: App }) {
+  const [state, setState] = useState<AppAccess | null>(null);
+  const [saving, setSaving] = useState(false);
+
+  useEffect(() => {
+    appAccess(app.id).then(setState, e => toast((e as Error).message));
+  }, [app.id]);
+
+  const choose = async (mode: AppAccessMode) => {
+    setSaving(true);
+    try {
+      setState(await setAppAccess(app.id, mode));
+      toast(mode === "anyone" ? "Anyone with the link can open it" : "It's behind labb's sign-in now");
+    } catch (e) {
+      toast((e as Error).message);
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  if (!state) return null;
+  return (
+    <section>
+      <h4>Who can open it</h4>
+      <p className="hint">
+        Behind labb's sign-in, people log in with their labb account instead of one the app makes. Its server gets who they
+        are in the <code>X-Labb-User</code> and <code>X-Labb-User-Id</code> headers, and its pages from{" "}
+        <code>/__labb/me</code>. Its API (the database's) keeps its own sign-in.
+      </p>
+      {!state.available && (
+        <p className="hint">
+          This needs apps at a name each (<code>APP_PUBLIC_URL=https://{"{app}"}.example.com</code>, see the guide).
+        </p>
+      )}
+      <div className="app-scopes">
+        {state.modes.map(m => (
+          <label key={m.name}>
+            <input
+              type="radio"
+              name={`access-${app.id}`}
+              checked={state.mode === m.name}
+              disabled={saving || (!state.available && m.name !== "anyone")}
+              onChange={() => choose(m.name)}
+            />{" "}
+            {m.label}
+          </label>
+        ))}
+      </div>
+    </section>
+  );
+}
 
 /** What the app may use of labb, as its owner: a key of its own, in its environment */
 function UseLabb({ app, onChanged }: { app: App; onChanged: () => void }) {
@@ -512,6 +604,33 @@ function UseLabb({ app, onChanged }: { app: App; onChanged: () => void }) {
           </label>
         ))}
       </div>
+      {(state.scopes.includes("ask") || state.scopes.includes("agents")) && (
+        <label className="app-labb-model">
+          Model{" "}
+          <select
+            value={state.model ?? ""}
+            disabled={saving}
+            onChange={e => {
+              const model = e.target.value || null;
+              apply(() => setAppLabbModel(app.id, model), model ? `Its questions go to ${model}` : "Its questions go to labb's default");
+            }}
+          >
+            <option value="">labb's default ({state.models.find(m => m.spec === state.default_model)?.name ?? state.default_model})</option>
+            {state.model && !state.models.some(m => m.spec === state.model) && (
+              <option value={state.model}>{state.model} (not available now)</option>
+            )}
+            {state.models.map(m => (
+              <option key={m.spec} value={m.spec}>
+                {m.name} · {m.spec}
+              </option>
+            ))}
+          </select>
+          <span className="hint">
+            Where its questions go when they don't name a model; the same models as your chats. Its server lists them with{" "}
+            <code>GET /app-api/models</code>.
+          </span>
+        </label>
+      )}
       <div className="app-settings-actions">
         <button type="button" className="primary" onClick={save} disabled={!changed || saving}>
           {saving ? "Saving…" : "Save"}
@@ -634,6 +753,7 @@ function SettingsPanel({ app, onSaved }: { app: App; onSaved: (app: App) => void
         </div>
       </section>
       <div className="app-settings-side">
+      <WhoOpens app={app} />
       <UseLabb app={app} onChanged={() => getApp(app.id).then(onSaved, () => {})} />
       <section>
         <h4>Data</h4>
@@ -1070,12 +1190,15 @@ function DatabasePanel({ app, onChanged }: { app: App; onChanged: (app: App) => 
   );
 }
 
-type Panel = "files" | "history" | "database" | "build" | "logs" | "settings";
+type Panel = "files" | "history" | "database" | "workflows" | "github" | "build" | "logs" | "settings";
 
 const PANELS: { id: Panel; label: string; icon: ReactNode }[] = [
   { id: "files", label: "Files", icon: <FileIcon /> },
   { id: "history", label: "History", icon: <ClockIcon /> },
   { id: "database", label: "Database", icon: <DatabaseIcon /> },
+  { id: "workflows", label: "Workflows", icon: <StepIcon type="condition" size={13} /> },
+  // Its repository: where an imported app came from, or one of its own (not for apps without files)
+  { id: "github", label: "GitHub", icon: <ExternalIcon /> },
   { id: "build", label: "Build", icon: <HammerIcon /> },
   { id: "logs", label: "Logs", icon: <TerminalIcon /> },
   { id: "settings", label: "Settings", icon: <GearIcon /> },
@@ -1191,6 +1314,49 @@ function chatShown() {
 }
 
 /** One app, filling the page: what it serves, in a frame, from its own port; its controls, files, builds and logs */
+/** Removing an app: it can't be undone, and its workflows go with it or stay, as the person says */
+function RemoveAppDialog({ name, workflows, onCancel, onRemove }: {
+  name: string;
+  workflows: number;
+  onCancel: () => void;
+  onRemove: (workflows: "keep" | "delete") => Promise<void>;
+}) {
+  const [busy, setBusy] = useState(false);
+  const go = (choice: "keep" | "delete") => {
+    setBusy(true);
+    onRemove(choice).finally(() => setBusy(false));
+  };
+  const plural = workflows === 1 ? "workflow" : "workflows";
+  return (
+    <div className="modal-backdrop" onClick={busy ? undefined : onCancel}>
+      <div className="modal remove-app" role="dialog" aria-modal="true" aria-label={`Remove ${name}`} onClick={e => e.stopPropagation()}>
+        <h3>Remove {name}?</h3>
+        <p>Its container, its files, its history and its data go. It can't be undone.</p>
+        {workflows > 0 && (
+          <p>
+            It has <b>{workflows} {plural}</b>. Remove {workflows === 1 ? "it" : "them"} too, or keep {workflows === 1 ? "it" : "them"} in
+            Studio as {workflows === 1 ? "a plain workflow" : "plain workflows"}? Kept ones can't use App request steps any more,
+            since there's no app to call.
+          </p>
+        )}
+        <div className="row remove-app-actions">
+          <button type="button" onClick={onCancel} disabled={busy} autoFocus>Cancel</button>
+          {workflows > 0 ? (
+            <>
+              <button type="button" onClick={() => go("keep")} disabled={busy}>Remove the app, keep the {plural}</button>
+              <button type="button" className="danger" onClick={() => go("delete")} disabled={busy}>
+                Remove the app and its {plural}
+              </button>
+            </>
+          ) : (
+            <button type="button" className="danger" onClick={() => go("keep")} disabled={busy}>Remove</button>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}
+
 export function AppView({ id }: { id: string }) {
   const [app, setApp] = useState<App | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -1204,6 +1370,8 @@ export function AppView({ id }: { id: string }) {
   const [building, setBuilding] = useState(false);
   // Files saved since the last build
   const [unbuilt, setUnbuilt] = useState(false);
+  // Chat replies ended: each may have saved a version, for the History and GitHub tabs
+  const [replies, setReplies] = useState(0);
   const [chatOpen, setChatOpen] = useState(chatShown);
   // The sizes of the panel and the chat, dragged and kept
   const [panelHeight, setPanelHeight] = useState(() => stored("appPanelHeight", 340));
@@ -1315,12 +1483,25 @@ export function AppView({ id }: { id: string }) {
     }
   };
 
+  // Removing it asks first, and what to do with its workflows when it has some
+  const [removing, setRemoving] = useState<{ workflows: number } | null>(null);
   const remove = async () => {
-    if (!app || !window.confirm(`Remove ${app.name}? Its container, its files, its history and its data go.`)) return;
+    if (!app) return;
+    let workflows = 0;
     try {
-      await deleteApp(app.id);
+      workflows = (await studio.appWorkflows(app.id)).length;
+    } catch {
+      // Without the list it still asks, as for an app with none
+    }
+    setRemoving({ workflows });
+  };
+  const removeNow = async (workflows: "keep" | "delete") => {
+    if (!app) return;
+    try {
+      await deleteApp(app.id, workflows);
       navigate("/apps", { replace: true });
     } catch (e) {
+      setRemoving(null);
       toast((e as Error).message);
     }
   };
@@ -1337,6 +1518,9 @@ export function AppView({ id }: { id: string }) {
 
   return (
     <div className="app-view">
+      {removing && app && (
+        <RemoveAppDialog name={app.name} workflows={removing.workflows} onCancel={() => setRemoving(null)} onRemove={removeNow} />
+      )}
       <div className="app-bar">
         <Link to="/apps" className="button icon-text" title="All your apps">
           ← Apps
@@ -1412,7 +1596,7 @@ export function AppView({ id }: { id: string }) {
       </div>
       {/* Why it isn't running is on the stopped app's own card; a running one's note (restarted after crashing) here */}
       {app?.detail && up && <div className="hint app-detail">{app.detail}</div>}
-      <div className="app-main">
+      <div className={chatOpen && app ? "app-main chatting" : "app-main"}>
         <div className="app-body">
           {up && origin && (
             <div className="app-address">
@@ -1454,10 +1638,14 @@ export function AppView({ id }: { id: string }) {
             {!error && up && opening.state === "unreachable" && (
               <div className="problem app-message">
                 This browser can't reach {opening.origin}. Each app has a port of its own on labb's host, so that port needs to be
-                open to this device: is a firewall on the server letting labb's port through but not the apps' ones?
+                open to this device: is a firewall on the server letting labb's port through but not the apps' ones? Behind a
+                tunnel or a proxy that only carries host names, the ports can't be reached at all: give apps a name each with APP_PUBLIC_URL (see the guide).
               </div>
             )}
-            {!error && up && opening.state === "not-answering" && (
+            {app?.own_build && app.server === false && (
+              <RunSetup appId={id} onBuilt={built => (setApp(built), setLoads(n => n + 1))} />
+            )}
+            {!error && up && opening.state === "not-answering" && !(app?.own_build && app.server === false) && (
               <div className="problem app-message">{app?.name ?? "The app"} isn't answering yet. Try reloading in a moment, or look at its logs.</div>
             )}
             {!error && up && opening.state === "open" && (
@@ -1483,8 +1671,8 @@ export function AppView({ id }: { id: string }) {
                   onEnd={() => setPanelHeight(h => (store("appPanelHeight", h), h))}
                 />
               )}
-              <div className="app-tabs" role="tablist" aria-label="The app's files, history, builds, logs and settings">
-                {PANELS.map(p => (
+              <div className="app-tabs" role="tablist" aria-label="The app's files, history, database, workflows, builds, logs and settings">
+                {PANELS.filter(p => p.id !== "github" || !app.legacy).map(p => (
                   <button
                     key={p.id}
                     type="button"
@@ -1515,7 +1703,9 @@ export function AppView({ id }: { id: string }) {
                   {panel === "files" && <Files app={app} onChanged={path => !path.startsWith("frontend/") && setUnbuilt(true)} />}
                   {panel === "build" && <BuildOutput build={build} building={building} page={page} />}
                   {panel === "logs" && <Logs id={id} />}
-                  {panel === "history" && <History app={app} onRestored={() => setUnbuilt(true)} />}
+                  {panel === "workflows" && <AppWorkflows appId={id} />}
+                  {panel === "github" && <GitHubPanel appId={id} onUpdated={() => setUnbuilt(true)} />}
+                  {panel === "history" && <History app={app} refresh={replies} onMoved={() => setUnbuilt(true)} />}
                   {panel === "database" && (
                     <DatabasePanel
                       app={app}
@@ -1548,7 +1738,10 @@ export function AppView({ id }: { id: string }) {
               onMove={delta => setChatWidth(Math.max(280, Math.min(window.innerWidth * 0.6, dragFrom.current - delta)))}
               onEnd={() => setChatWidth(w => (store("appChatWidth", w), w))}
             />
-            <AppChat app={app} onReplyEnded={() => getApp(id).then(setApp, () => {})} />
+            <AppChat app={app} onReplyEnded={() => {
+              setReplies(n => n + 1);
+              getApp(id).then(setApp, () => {});
+            }} />
           </div>
         )}
       </div>

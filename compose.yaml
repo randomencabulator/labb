@@ -79,6 +79,9 @@ services:
       - sites-token:/run/labb-sites:ro
       # npx's and uvx's downloads for MCP servers, so they aren't downloaded again after an update
       - labb-cache:/home/labb/.cache
+      # Claude Code's sign-in, for the anthropic provider on a Claude plan (ANTHROPIC_AUTH=oauth in
+      # .env): its token is the key, and labb renews it here, so this is the host's own folder
+      - ${CLAUDE_DIR:-~/.claude}:/home/labb/.claude
     restart: unless-stopped
 
   # labb-web-search-crawler (crawler/): web pages as Markdown, and searches that read the results.
@@ -208,14 +211,18 @@ services:
       APP_PORT_LAST: ${APP_PORT_LAST:-9199}
       # Where apps' ports are published: 127.0.0.1 for this machine only
       APP_BIND: ${APP_BIND:-0.0.0.0}
-      # With the https profile, Caddy has apps' ports, so the containers aren't published on them
+      # With the https profile, Caddy has apps' ports, so the containers aren't published on them;
+      # nor with apps at a name each (APP_PUBLIC_URL), through the app router. APP_PUBLISH=1/0 says.
       LABB_PROFILES: ${COMPOSE_PROFILES:-}
+      APP_PUBLIC_URL: ${APP_PUBLIC_URL:-}
+      APP_PUBLISH: ${APP_PUBLISH:-auto}
       # Stop apps unused this many minutes (0: never); opening one starts it again
       APP_IDLE_MINUTES: ${APP_IDLE_MINUTES:-0}
       # Apps on this server in all (0: as many as there are ports); 10 per person either way
       APP_MAX_TOTAL: ${APP_MAX_TOTAL:-0}
       # How much an app may keep in /data (MB)
       APP_DATA_MB: ${APP_DATA_MB:-1024}
+      APP_UPLOAD_MB: ${APP_UPLOAD_MB:-512}
       # Apps' databases, on apps-postgres below (database.py); its admin password is made here on the first start
       APPS_DATABASE_ADMIN_URL: postgresql://labb_apps@apps-postgres:5432/postgres
       APPS_DATABASE_PASSWORD_FILE: /run/labb-apps-db/password
@@ -343,6 +350,21 @@ services:
       interval: 5s
       timeout: 5s
       retries: 10
+    restart: unless-stopped
+
+  # The app router: apps at a name each (<id>.example.com, its API at <id>-api.example.com) instead of
+  # a port each, for a tunnel or a proxy that only carries host names. Point a wildcard name at it
+  # (*.example.com → http://127.0.0.1:9090) and set APP_PUBLIC_URL=https://{app}.example.com.
+  # See app-router/Caddyfile and docs/guide.md, Apps.
+  app-router:
+    image: caddy:2.11.9
+    ports:
+      - "${APP_ROUTER_BIND:-127.0.0.1}:${APP_ROUTER_PORT:-9090}:8080"
+    volumes:
+      - ./app-router/Caddyfile:/etc/caddy/Caddyfile:ro
+    networks: [apps]
+    read_only: true
+    cap_drop: [ALL]
     restart: unless-stopped
 
   # https (optional): ./setup.sh https, then docker compose up -d. Caddy in front of labb on

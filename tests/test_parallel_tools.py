@@ -55,7 +55,8 @@ def test_exactly_these_run_together():
     assert tools.run_together == {
         "web_search", "fetch_page", "list_files", "read_file", "glob", "grep", "look_back", "read_notes",
         "use_skill", "read_skill_file", "search_documents", "search_mail", "read_mail", "list_calendars", "list_events",
-        "list_app_files", "read_app_file", "app_logs", "look_at_app", "app_history", "app_version_diff", "db_schema", "db_query",
+        "list_app_files", "read_app_file", "app_logs", "look_at_app", "app_history", "app_version_diff", "db_schema", "db_query", "github_status",
+        "workflow_guide", "list_app_workflows", "read_workflow", "workflow_run", "app_requirements", "database_status", "list_uploads", "read_upload",
         "list_artifacts", "list_artifact_files", "read_artifact_file", "find_tools",
         "search_outlook_mail", "read_outlook_mail", "list_outlook_events",
         "search_github", "list_github_repos", "read_github_issue", "read_github_file", "search_notion", "read_notion_page",

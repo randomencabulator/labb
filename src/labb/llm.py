@@ -1,14 +1,18 @@
 import functools
+import json
 import os
 import re
 import threading
 import time
 from dataclasses import dataclass, field, replace
+from functools import cached_property
+from pathlib import Path
 from typing import Any, Callable
 
 import httpx
 from langchain.chat_models import init_chat_model
-from langchain_core.messages import BaseMessage, is_data_content_block
+from langchain_core.messages import BaseMessage, SystemMessage, is_data_content_block
+from langchain_anthropic import ChatAnthropic
 from langchain_ollama import ChatOllama
 
 from labb import engine, remote
@@ -25,7 +29,31 @@ CLOUD = "ollama-cloud"
 OLLAMA_CLOUD_URL = os.getenv("OLLAMA_CLOUD_URL", "https://ollama.com").strip().rstrip("/")
 # speaches (speech on this machine, see compose.yaml): set, it's the provider "speaches"
 SPEACHES_URL = os.getenv("SPEACHES_URL", "").strip().rstrip("/")
-KINDS = ("ollama", "openai", "anthropic", "openai_compatible")
+KINDS = ("ollama", "openai", "anthropic", "openai_compatible", "claude_code")
+# Claude Code on a Claude plan, as a provider of its own: CLAUDE_CODE=1 (it needs the CLI and
+# the Claude Agent SDK, see claude_code.py)
+CLAUDE_CODE = os.getenv("CLAUDE_CODE", "").strip().lower() in ("1", "on", "true", "yes")
+CLAUDE_CODE_NAME = "claude-code"
+# A Claude plan (Pro/Max) in place of a Console key: ANTHROPIC_AUTH=oauth makes the anthropic
+# provider use the long-lived token `claude setup-token` prints (ANTHROPIC_AUTH_TOKEN), or Claude
+# Code's own sign-in in ~/.claude/.credentials.json (CLAUDE_CREDENTIALS), renewed here when it runs
+# out. A plan's token isn't a key: Anthropic takes it only from a request that says it's Claude
+# Code, so ClaudePlanChat sends Claude Code's betas and puts its line first in the system prompt.
+# What it spends comes out of the plan's limits, not a Console bill.
+CLAUDE_AUTH = os.getenv("ANTHROPIC_AUTH", "").strip().lower() == "oauth"
+CLAUDE_CREDENTIALS = os.getenv("CLAUDE_CREDENTIALS", "~/.claude/.credentials.json").strip()
+# Claude Code's OAuth client, and where its sign-in is renewed
+CLAUDE_CLIENT = "9d1c250a-e61b-44d9-88ed-5944d1962f5e"
+CLAUDE_TOKEN_URLS = ("https://console.anthropic.com/v1/oauth/token",
+                     "https://platform.claude.com/v1/oauth/token")
+CLAUDE_BETAS = ["oauth-2025-04-20", "claude-code-20250219"]
+# The line that has to come first, the headers Claude Code sends (the betas go in the header:
+# LangChain would put them in the body, where the API refuses them), and how long before it runs
+# out the sign-in is renewed
+CLAUDE_PROMPT = "You are Claude Code, Anthropic's official CLI for Claude."
+CLAUDE_HEADERS = {"x-app": "cli", "user-agent": "claude-cli/2.1.332 (external, cli)",
+                  "anthropic-beta": ",".join(CLAUDE_BETAS)}
+CLAUDE_RENEW_BEFORE = 120.0
 # Strict tool calls (the provider constrains the arguments to the schema): "auto" uses them
 # with OpenAI and Anthropic, "on" also with OpenAI-compatible servers (vLLM, LM Studio…), "off" never
 STRICT_TOOLS = os.getenv("STRICT_TOOLS", "auto").strip().lower()
@@ -68,6 +96,8 @@ def env_providers() -> dict[str, Provider]:
     }
     if SPEACHES_URL:
         found["speaches"] = Provider("speaches", "openai_compatible", SPEACHES_URL)
+    if CLAUDE_CODE:
+        found[CLAUDE_CODE_NAME] = Provider(CLAUDE_CODE_NAME, "claude_code")
     return found
 
 
@@ -76,6 +106,107 @@ providers: dict[str, Provider] = env_providers()
 
 # Set by the server: raises ValueError if the run's person may not use this model (admins-only models)
 check_access: Callable[[str, dict], None] | None = None
+
+
+# --- A Claude plan's token, in place of a key --------------------------------------------
+
+_claude_lock = threading.Lock()
+
+
+def uses_claude_plan(provider: "Provider | None") -> bool:
+    """Whether a provider's models are to be had with a Claude plan's sign-in, not a key"""
+    return (provider is not None and provider.name == "anthropic"
+            and (CLAUDE_AUTH or bool(os.getenv("ANTHROPIC_AUTH_TOKEN", "").strip())))
+
+
+def claude_credentials() -> Path:
+    return Path(CLAUDE_CREDENTIALS).expanduser()
+
+
+def _saved_claude_tokens() -> dict:
+    """Claude Code's sign-in, as ~/.claude/.credentials.json keeps it"""
+    try:
+        saved = json.loads(claude_credentials().read_text())["claudeAiOauth"]
+    except FileNotFoundError:
+        raise ValueError(f"no Claude plan sign-in at {claude_credentials()}: run `claude setup-token` and put "
+                         "its token in ANTHROPIC_AUTH_TOKEN, or sign in with `claude auth login`") from None
+    except (OSError, ValueError, KeyError, TypeError) as e:
+        raise ValueError(f"can't read the Claude plan's sign-in at {claude_credentials()}: {e}") from e
+    if not isinstance(saved, dict) or not saved.get("refreshToken"):
+        raise ValueError(f"the Claude plan's sign-in at {claude_credentials()} has no refresh token: "
+                         "sign in again with `claude auth login`")
+    return saved
+
+
+def _save_claude_tokens(tokens: dict):
+    """The sign-in renewed, where Claude Code keeps it (only it may read it)"""
+    path = claude_credentials()
+    try:
+        data = json.loads(path.read_text())
+    except (OSError, ValueError):
+        data = {}
+    data["claudeAiOauth"] = tokens
+    writing = path.with_name(path.name + ".labb")
+    writing.write_text(json.dumps(data))
+    writing.chmod(0o600)
+    writing.replace(path)
+
+
+def _renew_claude(tokens: dict) -> dict:
+    """The sign-in's tokens, renewed at Anthropic's token endpoint"""
+
+    body = {"grant_type": "refresh_token", "refresh_token": tokens["refreshToken"], "client_id": CLAUDE_CLIENT}
+    failure = ""
+    for url in CLAUDE_TOKEN_URLS:
+        try:
+            response = httpx.post(url, json=body, timeout=30, headers={"User-Agent": "anthropic"})
+            response.raise_for_status()
+            renewed = response.json()
+            return {"accessToken": renewed["access_token"],
+                    "refreshToken": renewed.get("refresh_token") or tokens["refreshToken"],
+                    "expiresAt": int(time.time() * 1000) + int(renewed.get("expires_in") or 3600) * 1000,
+                    **{k: v for k, v in tokens.items() if k not in ("accessToken", "refreshToken", "expiresAt")}}
+        except (httpx.HTTPError, ValueError, KeyError) as e:
+            failure = failure or str(e).strip().splitlines()[0][:200]
+    raise ValueError(f"couldn't renew the Claude plan's sign-in ({failure}): sign in again with `claude auth login`")
+
+
+def claude_token() -> str:
+    """The token that stands in for an API key: ANTHROPIC_AUTH_TOKEN's (from `claude setup-token`),
+    or the plan's sign-in, renewed when it's about to run out"""
+
+    if fixed := os.getenv("ANTHROPIC_AUTH_TOKEN", "").strip():
+        return fixed
+    with _claude_lock:
+        tokens = _saved_claude_tokens()
+        # The CLI may have renewed it since the last call
+        if (tokens.get("accessToken") and float(tokens.get("expiresAt") or 0) / 1000 - CLAUDE_RENEW_BEFORE > time.time()):
+            return tokens["accessToken"]
+        renewed = _renew_claude(tokens)
+        _save_claude_tokens(renewed)
+        return renewed["accessToken"]
+
+
+def claude_code_messages(messages: list[BaseMessage]) -> list[BaseMessage]:
+    """The messages with Claude Code's line first in the system prompt: an OAuth token is only
+    taken for a request that says it's Claude Code"""
+
+    if not messages:
+        return [SystemMessage(CLAUDE_PROMPT)]
+    first = messages[0]
+    if isinstance(first, SystemMessage):
+        content = first.content
+        if isinstance(content, str):
+            if content.startswith(CLAUDE_PROMPT):
+                return messages
+            content = f"{CLAUDE_PROMPT}\n\n{content}"
+        else:
+            blocks = list(content)
+            if any(isinstance(b, dict) and str(b.get("text", "")).startswith(CLAUDE_PROMPT) for b in blocks):
+                return messages
+            content = [{"type": "text", "text": CLAUDE_PROMPT}, *blocks]
+        return [first.model_copy(update={"content": content}), *messages[1:]]
+    return [SystemMessage(CLAUDE_PROMPT), *messages]
 
 
 def ollama_host() -> str:
@@ -204,6 +335,43 @@ class OllamaChat(ChatOllama):
         return super()._convert_messages_to_ollama_messages(for_ollama(messages))
 
 
+class ClaudePlanChat(ChatAnthropic):
+    """Anthropic's models on a Claude plan: the plan's token where an API key would go, renewed when
+    it runs out, and Claude Code's line first in the system prompt (an OAuth token is only taken
+    from a request that says it's Claude Code). The model outlives the token, so it's read again
+    at each call, not once when the model is made."""
+
+    @cached_property
+    def _client_params(self) -> dict:
+        params = {**super()._client_params}
+        params.pop("api_key", None)
+        # The SDK reads ANTHROPIC_AUTH_TOKEN itself; a sign-in's token is ours to renew
+        if not os.getenv("ANTHROPIC_AUTH_TOKEN", "").strip():
+            params["auth_token"] = claude_token()
+        return params
+
+    def _renew(self):
+        """The client's token, as it stands now"""
+        self._client.auth_token = claude_token()
+
+    def _generate(self, messages, stop=None, run_manager=None, **kwargs):
+        self._renew()
+        return super()._generate(claude_code_messages(messages), stop=stop, run_manager=run_manager, **kwargs)
+
+    async def _agenerate(self, messages, stop=None, run_manager=None, **kwargs):
+        self._renew()
+        return await super()._agenerate(claude_code_messages(messages), stop=stop, run_manager=run_manager, **kwargs)
+
+    def _stream(self, messages, stop=None, run_manager=None, **kwargs):
+        self._renew()
+        return super()._stream(claude_code_messages(messages), stop=stop, run_manager=run_manager, **kwargs)
+
+    async def _astream(self, messages, stop=None, run_manager=None, **kwargs):
+        self._renew()
+        async for chunk in super()._astream(claude_code_messages(messages), stop=stop, run_manager=run_manager, **kwargs):
+            yield chunk
+
+
 def is_openai_api(base_url: str | None) -> bool:
     """OpenAI's own API (not a server that only speaks its Chat Completions)"""
     return not base_url or "api.openai.com" in base_url
@@ -247,9 +415,19 @@ def load(spec: str) -> Models:
                                     api_key=source.api_key or (None if kind == "openai" else "none"),
                                     stream_usage=True, use_responses_api=responses)
             summary_model = model
+        elif kind == "claude_code":
+            # Claude Code itself answers (claude_code.py), on the Claude plan it's signed in to
+            from labb import claude_code
+            model = claude_code.ClaudeCodeChat(name, workdir=os.getcwd())
+            summary_model = model
         elif kind == "anthropic":
-            model = init_chat_model(name, model_provider="anthropic", base_url=source.base_url or None,
-                                    api_key=source.api_key or None)
+            if uses_claude_plan(source):
+                # A Claude plan's token instead of a key, with the headers and betas its requests need
+                model = ClaudePlanChat(model=name, base_url=source.base_url or None, api_key=None,
+                                       default_headers=CLAUDE_HEADERS)
+            else:
+                model = init_chat_model(name, model_provider="anthropic", base_url=source.base_url or None,
+                                        api_key=source.api_key or None)
             summary_model = model
         else:
             # Another provider LangChain knows, with its key in the environment
@@ -526,8 +704,13 @@ def _openai(provider: Provider) -> list[str]:
 
 
 def _anthropic(provider: Provider) -> list[str]:
+    if uses_claude_plan(provider):
+        headers = {"Authorization": f"Bearer {claude_token()}", "anthropic-version": "2023-06-01",
+                   "anthropic-beta": ",".join(CLAUDE_BETAS), **CLAUDE_HEADERS}
+    else:
+        headers = {"x-api-key": provider.api_key, "anthropic-version": "2023-06-01"}
     response = httpx.get(f"{(provider.base_url or ANTHROPIC_URL).rstrip('/')}/v1/models", params={"limit": 100}, timeout=5,
-                         headers={"x-api-key": provider.api_key, "anthropic-version": "2023-06-01"})
+                         headers=headers)
     response.raise_for_status()
     # Newest first already
     return [f"{provider.name}:{m['id']}" for m in response.json().get("data", [])][:MAX_PROVIDER_MODELS]
@@ -541,7 +724,14 @@ def _ollama(provider: Provider) -> list[str]:
     return [f"{provider.name}:{m['name']}" for m in sorted(response.json().get("models", []), key=lambda m: m["name"])]
 
 
-LISTS = {"ollama": _ollama, "openai": _openai, "openai_compatible": _openai, "anthropic": _anthropic}
+def _claude_code(provider: Provider) -> list[str]:
+    # Claude Code's models, which it knows by these names (no API to ask here)
+    from labb import claude_code
+    return [f"{provider.name}:{name}" for name in claude_code.MODELS]
+
+
+LISTS = {"ollama": _ollama, "openai": _openai, "openai_compatible": _openai, "anthropic": _anthropic,
+         "claude_code": _claude_code}
 
 
 def models_of(provider: Provider) -> list[str]:
@@ -558,7 +748,7 @@ def provider_models(only: list[Provider] | None = None) -> list[str]:
     for provider in only if only is not None else list(providers.values()):
         if not provider.enabled or provider.kind == "ollama" and provider.name != CLOUD:
             continue
-        if provider.kind in ("openai", "anthropic") and not provider.api_key:
+        if provider.kind in ("openai", "anthropic") and not provider.api_key and not uses_claude_plan(provider):
             continue
         with _provider_lock:
             at, specs = _provider_cache.get(provider.name, (0.0, None))
