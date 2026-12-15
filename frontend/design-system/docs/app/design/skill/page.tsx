@@ -4,7 +4,7 @@ import { page, skillNotes } from "@/lib/content";
 import { PageHead, Prose } from "@/lib/PageHead";
 import { installSteps, SKILL_NAME, skillFiles, skillUrl } from "@/lib/skill";
 
-const info = page("/skill");
+const info = page("/design/skill");
 
 export const metadata: Metadata = { title: info.title };
 
@@ -12,7 +12,7 @@ export default function Skill() {
   const files = Object.keys(skillFiles());
   return (
     <>
-      <PageHead path="/skill" title={info.title} lede={info.lede} />
+      <PageHead path="/design/skill" title={info.title} lede={info.lede} />
       <section className="docs-section">
         <p>
           <Prose text={skillNotes.what} />

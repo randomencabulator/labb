@@ -9,11 +9,14 @@ import { components } from "./registry";
 
 type Theme = "system" | "light" | "dark";
 
-// The same pages, in the same order, as llms.txt (content.ts)
-const sections = [
+type NavLink = { href: string; label: string };
+
+// The design system's pages, in the same order as llms.txt (content.ts), shown under its link
+// while one of them is open
+const design = [
   {
     name: "Foundations",
-    links: [{ href: "/", label: "Overview" }, ...foundations.map((p) => ({ href: p.path, label: p.title }))],
+    links: [{ href: "/design", label: "Overview" }, ...foundations.map((p) => ({ href: p.path, label: p.title }))],
   },
   {
     name: "Resources",
@@ -21,7 +24,7 @@ const sections = [
   },
   {
     name: "React components",
-    links: [{ href: componentsPage.path, label: "All components" }, ...components.map((c) => ({ href: `/components/${c.slug}`, label: c.name }))],
+    links: [{ href: componentsPage.path, label: "All components" }, ...components.map((c) => ({ href: `/design/components/${c.slug}`, label: c.name }))],
   },
 ];
 
@@ -46,8 +49,16 @@ function useTheme() {
   return [theme, pick] as const;
 }
 
-export function Nav() {
-  const path = usePathname();
+// labb's own pages (from the layout, which reads the Markdown files), then the design system
+export function Nav({ docs, notes }: { docs: NavLink[]; notes: NavLink[] }) {
+  const path = usePathname().replace(/(.)\/$/, "$1");
+  const inDesign = path === "/design" || path.startsWith("/design/");
+  const sections = [
+    { name: "Docs", links: docs },
+    { name: "Design notes", links: notes },
+    { name: "Design system", links: [{ href: "/design", label: "Design system" }] },
+    ...(inDesign ? design : []),
+  ];
   const [theme, setTheme] = useTheme();
   const [open, setOpen] = useState(false);
 
@@ -59,7 +70,7 @@ export function Nav() {
         <Link href="/" className="docs-brand">
           <Logo size={22} />
           <Wordmark />
-          <span className="docs-brand-tag">design</span>
+          <span className="docs-brand-tag">docs</span>
         </Link>
         <button type="button" className="docs-menu-button lb-button ghost sm" aria-expanded={open} onClick={() => setOpen(!open)}>
           {open ? "Close" : "Menu"}
@@ -70,7 +81,7 @@ export function Nav() {
           <div key={s.name}>
             <div className="lb-label docs-links-head">{s.name}</div>
             {s.links.map((l) => (
-              <Link key={l.href} href={l.href} aria-current={path === l.href ? "page" : undefined}>
+              <Link key={l.href} href={l.href} aria-current={path === l.href ? "page" : undefined} data-sub={l.href.startsWith("/guide/") || undefined}>
                 {l.label}
               </Link>
             ))}

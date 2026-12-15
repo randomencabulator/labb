@@ -5,7 +5,7 @@ import { CopyValue } from "@/lib/CodeBlock";
 import { colorToken, contrastBase, hazard, page, refVar } from "@/lib/content";
 import { PageHead } from "@/lib/PageHead";
 
-const info = page("/colors");
+const info = page("/design/colors");
 
 export const metadata: Metadata = { title: info.title };
 
@@ -42,7 +42,7 @@ function Swatch({ token, theme }: { token: ColorToken; theme: "light" | "dark" }
 export default function Colors() {
   return (
     <>
-      <PageHead path="/colors" title={info.title} lede={info.lede} />
+      <PageHead path="/design/colors" title={info.title} lede={info.lede} />
       {colors.map((group) => (
         <section key={group.name} className="docs-section">
           <h2>{group.name}</h2>

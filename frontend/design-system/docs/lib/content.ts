@@ -12,34 +12,34 @@ export const site = {
 export type Page = { path: string; title: string; lede: string };
 
 export const overview: Page = {
-  path: "/",
+  path: "/design",
   title: "labb design",
   lede: "The colours, tokens and React components behind labb's web chat, taken from `frontend/web/src/styles.css` so other front ends can look like it.",
 };
 
 export const foundations: Page[] = [
   {
-    path: "/colors",
+    path: "/design/colors",
     title: "Colours",
     lede: "System colours: what each colour is for, as `--lb-sys-color-*`. Each points at a palette step in light and in dark; the page follows the system unless a theme is picked, and a part of a page can be put in one with `data-lb-theme`. Contrast is checked against the colour each one is read on.",
   },
   {
-    path: "/palette",
+    path: "/design/palette",
     title: "Palette",
     lede: "Reference colours: a ramp from 50 to 950 for each hue, with no meaning attached. System colours point at these steps; components use the system colours, never the palette directly.",
   },
   {
-    path: "/typography",
+    path: "/design/typography",
     title: "Typography",
     lede: "The system's own sans for everything read, and its mono for code, counts and labels. Headings are black weight with tight tracking; labels over sections are spaced mono capitals.",
   },
   {
-    path: "/spacing",
+    path: "/design/spacing",
     title: "Spacing and radii",
     lede: "Everything sits on a 2px grid; most gaps are 4, 6, 8, 10 or 12px. Corners are small: 4px on controls, 6px on cards.",
   },
   {
-    path: "/effects",
+    path: "/design/effects",
     title: "Shadows and motion",
     lede: "Shadows are solid and offset down and right, never blurred, except a soft one for a picked segment. Motion is quick and small, and goes away for people who ask for less.",
   },
@@ -48,19 +48,19 @@ export const foundations: Page[] = [
 // Pages about using the system rather than what's in it
 export const resources: Page[] = [
   {
-    path: "/ios",
+    path: "/design/ios",
     title: "iOS (SwiftUI)",
     lede: "The same tokens for SwiftUI: LabbDesign, a Swift package with the colours in an asset catalog (light and dark), the rest as Swift, and a few styles and views on them. Generated from the same JSON as the CSS.",
   },
   {
-    path: "/skill",
+    path: "/design/skill",
     title: "Agent skill",
     lede: "An Agent Skill that teaches coding agents to build web UI with this system: load the variables once, globally, use system colours for every colour and tokens for as much else as possible, and use the components first.",
   },
 ];
 
 export const componentsPage: Page = {
-  path: "/components",
+  path: "/design/components",
   title: "React components",
   lede: "What the web chat is made of, as React components from `@labb/ui`: Base UI underneath where they're interactive, styled with `lb-` classes on the tokens.",
 };
@@ -73,13 +73,15 @@ export function allPages(): Page[] {
     overview,
     ...foundations,
     componentsPage,
-    ...components.map((c) => ({ path: `/components/${c.slug}`, title: c.name, lede: c.about })),
+    ...components.map((c) => ({ path: `/design/components/${c.slug}`, title: c.name, lede: c.about })),
     ...resources,
   ];
 }
 
-// Where a page's Markdown version is: /index.md for the overview, else the page's path plus .md
-export const markdownPath = (path: string) => (path === "/" ? "/index.md" : `${path}.md`);
+// Where a page's Markdown version is: index.md in the page's folder, next to its index.html (/index.md
+// for the home page, /design/colors/index.md). A folder of its own, so a dynamic segment like
+// app/guide/[slug] never catches it before app/[...path] does
+export const markdownPath = (path: string) => (path === "/" ? "/index.md" : `${path}/index.md`);
 
 // The overview
 export const principles = [

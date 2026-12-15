@@ -22,7 +22,7 @@ export function PageHead({
 }: {
   path: string;
   title: ReactNode;
-  lede: string;
+  lede?: string;
   back?: { href: string; label: string };
   children?: ReactNode;
 }) {
@@ -44,9 +44,11 @@ export function PageHead({
         </a>
       </div>
       <h1>{title}</h1>
-      <p className="docs-lede">
-        <Prose text={lede} />
-      </p>
+      {lede && (
+        <p className="docs-lede">
+          <Prose text={lede} />
+        </p>
+      )}
       {children}
     </header>
   );
