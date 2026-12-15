@@ -30,7 +30,7 @@ def picking(model="{{trigger.model}}", kind="model") -> dict:
                 inputs=[{"name": "model", "label": "Model", "type": kind}])
 
 
-def test_a_step_uses_the_model_the_run_was_started_with(monkeypatch, alice):
+def test_a_step_uses_the_model_the_run_was_started_with(monkeypatch, alice):  # noqa: F811 (the fixture)
     asked = picked(monkeypatch)
     user, client = alice
     workflow = make(client, picking())
@@ -40,7 +40,7 @@ def test_a_step_uses_the_model_the_run_was_started_with(monkeypatch, alice):
     assert asked == ["fake:big", None]
 
 
-def test_a_model_the_owner_cant_use_is_refused_when_it_starts(monkeypatch, alice):
+def test_a_model_the_owner_cant_use_is_refused_when_it_starts(monkeypatch, alice):  # noqa: F811 (the fixture)
     picked(monkeypatch)
     user, client = alice
     workflow = make(client, picking())
