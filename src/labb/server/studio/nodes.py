@@ -25,14 +25,71 @@ TRIGGER_KEY = "trigger"
 BUILT_IN = {"trigger", "run", "now"}
 LOOP_NAMES = {"item", "index"}
 EVENTS = {"document.added": "A document is added"}
-INPUT_TYPES = ("text", "long_text", "number", "boolean")
+INPUT_TYPES = ("text", "long_text", "number", "boolean", "model")
+# A step's Model taken from a Model input of the Start step: whoever starts the run (an app too) picks it
+MODEL_INPUT = re.compile(r"\{\{\s*trigger\.([a-z][a-z0-9_]*)\s*\}\}")
 OPERATORS = {
     "equals": "is", "not_equals": "isn't", "contains": "contains", "not_contains": "doesn't contain",
     "starts_with": "starts with", "empty": "is empty", "not_empty": "isn't empty",
     "greater": "is more than", "less": "is less than",
 }
 # What a for-each can do for each item
-LOOP_STEPS = ("agent", "prompt", "skill", "tool", "action", "python", "transcribe", "speak")
+LOOP_STEPS = ("agent", "prompt", "skill", "tool", "action", "app", "python", "transcribe", "speak")
+# What an App request step sends: to the app's own server, so only its /api/… addresses
+APP_METHODS = ("GET", "POST", "PUT", "PATCH", "DELETE")
+APP_PATH = re.compile(r"^/api(/[^\s]*)?$")
+# Where an app's server says what it offers workflows (server/app_workflows.py's contract_for)
+CONTRACT_PATH = "/api/workflow-contract"
+CONTRACT_HELP = (
+    f"The app's server answers GET {CONTRACT_PATH} with {{\"endpoints\": [{{\"method\": \"POST\", \"path\": "
+    "\"/api/scrape\", \"job\": true, \"description\": \"…\"}, …], \"jobs\": {\"status\": \"/api/jobs/{id}\", "
+    "\"cancel\": \"/api/jobs/{id}/cancel\"}}: every endpoint a workflow calls, with job true for one that starts "
+    "something long (it answers at once with status_url, and the status address answers {\"status\": \"running\" | "
+    "\"done\" | \"failed\", \"progress\", \"message\", \"result\", \"error\"})"
+)
+
+
+def _segments(path: str) -> list[str]:
+    return path.split("?", 1)[0].rstrip("/").split("/")
+
+
+def contract_endpoint(contract: dict, method: str, path: str) -> dict | None:
+    """The contract's endpoint a step's request is: same method, and the same path, where the
+    contract's {name} parts and the step's {{references}} match anything"""
+    wanted = _segments(path)
+    for endpoint in contract.get("endpoints") or []:
+        if str(endpoint.get("method", "")).upper() != method:
+            continue
+        listed = _segments(str(endpoint.get("path", "")))
+        if len(listed) == len(wanted) and all(
+                a == b or (a.startswith("{") and a.endswith("}")) or "{{" in b for a, b in zip(listed, wanted)):
+            return endpoint
+    return None
+
+
+def contract_problems(config: dict, contract: dict | None, error: str | None) -> list[str]:
+    """What an App request step needs of the app's server that it doesn't offer: said as what to add"""
+    method, path = config.get("method") or "POST", str(config.get("path") or "").strip()
+    if not path:
+        return []
+    if contract is None:
+        return [f"App request: {error or 'the app has no workflow contract'}. {CONTRACT_HELP}."]
+    endpoint = contract_endpoint(contract, method, path)
+    if endpoint is None:
+        return [f"App request: the app's contract ({CONTRACT_PATH}) has no {method} {path}: add it to the server "
+                "and to its contract, or call an endpoint it has"]
+    problems = []
+    if endpoint.get("job") and not config.get("follow"):
+        problems.append(f"App request: {method} {path} starts a job in the app (its contract says so): turn on "
+                        "Follow the job, so the run lasts as long as the job and shows its progress")
+    if endpoint.get("job") and not (contract.get("jobs") or {}).get("status"):
+        problems.append("App request: the app's contract has jobs but no jobs.status (e.g. \"/api/jobs/{id}\"): add "
+                        "the status address to the server and the contract")
+    if config.get("follow") and not endpoint.get("job"):
+        problems.append(f"App request: Follow the job is on, but the app's contract says {method} {path} answers at "
+                        "once: make it a job in the server (it answers with status_url) and say \"job\": true, or "
+                        "turn Follow the job off")
+    return problems
 # The tools a tool step may call (the web chat's; no files or shell on the server)
 TOOLS = ("web_search", "fetch_page", "search_documents", "save_document", "remember", "forget")
 
@@ -116,6 +173,31 @@ CATALOG: dict[str, dict] = {
             field("args", "Inputs", "args", help=TEMPLATE_HELP),
         ],
     },
+    "app": {
+        "label": "App request", "category": "tools", "icon": "app",
+        "description": "Call the app this workflow belongs to: a request to its server's /api/… (only in an app's "
+                       "workflows). The output is what the app answers, as JSON when it answers JSON.",
+        "fields": [
+            field("method", "Method", "select", default="POST", options=[[m, m] for m in APP_METHODS]),
+            field("path", "Address", "template", required=True, default="/api/",
+                  help="Its server's address, starting /api/, e.g. /api/items/{{trigger.id}}. " + TEMPLATE_HELP),
+            field("body", "Body", "template", rows=5,
+                  help="Sent as JSON (a setting that's one {{reference}} keeps its type); empty sends none. " + TEMPLATE_HELP),
+            field("timeout", "Time limit (seconds)", "number", default=60, min=1, max=300),
+            field("follow", "Follow the job", "boolean", default=False,
+                  help="For a request that starts something long in the app (reading sites, say): the step keeps "
+                       "running, and its run with it, until the job ends, showing its progress. The app answers with "
+                       "status_url (or 202 and a Location), which answers {\"status\": \"running\" | \"done\" | "
+                       "\"failed\", \"progress\", \"message\", \"result\"}."),
+            field("status_path", "Status address", "template", show={"follow": True},
+                  help="Where to ask how it's going, if the app's answer doesn't say: e.g. /api/jobs/{{answer.id}}."),
+            field("poll_seconds", "Ask every (seconds)", "number", default=10, min=2, max=300, show={"follow": True}),
+            field("stalled_minutes", "Stuck after (minutes)", "number", default=15, min=0, max=1440, show={"follow": True},
+                  help="Fail when its progress and message haven't changed this long; 0: never."),
+            field("job_minutes", "Job time limit (minutes)", "number", default=360, min=1, max=1440, show={"follow": True},
+                  help="It doesn't count towards the run's own time limit."),
+        ],
+    },
     "python": {
         "label": "Python", "category": "tools", "icon": "code",
         "description": "Run Python in the sandbox (no network, limited time and memory). `inputs` has the run so far; set `result`.",
@@ -147,7 +229,7 @@ CATALOG: dict[str, dict] = {
                   help="A list: {{step}} with a list, or text with one item per line."),
             field("step_type", "For each item", "select", default="prompt",
                   options=[["agent", "Agent"], ["prompt", "Prompt"], ["skill", "Skill"], ["tool", "Tool"],
-                           ["action", "Action"], ["python", "Python"], ["transcribe", "Transcribe"], ["speak", "Speak"]]),
+                           ["action", "Action"], ["app", "App request"], ["python", "Python"], ["transcribe", "Transcribe"], ["speak", "Speak"]]),
             field("step", "Step", "loop_step"),
             field("parallel", "Several at once", "boolean", default=False),
             field("max", "At most", "number", default=20, min=1, max=50),
@@ -346,6 +428,14 @@ def check(definition: dict, lookups: "Lookups | None" = None) -> list[dict]:
                 say(nid, "Secrets are only for HTTP actions, which fill them in themselves")
             else:
                 say(nid, f"{{{{{name}}}}}: there's no step called {name}")
+        model = (node.get("config") or {}).get("model")
+        if isinstance(model, str) and "{{" in model:
+            found = MODEL_INPUT.fullmatch(model.strip())
+            inputs = {i.get("name"): i for i in ((triggers[0].get("config") or {}).get("inputs") or [])} if triggers else {}
+            if not found:
+                say(nid, "A step's model is one model, or {{trigger.<input>}}: a Model input of the Start step")
+            elif found.group(1) in inputs and inputs[found.group(1)].get("type") != "model":
+                say(nid, f"The input {found.group(1)} picks the model, so make it a Model input")
         for path in references(settings):
             if path.startswith("trigger.") and triggers:
                 wanted = path.split(".")[1]
@@ -405,11 +495,17 @@ def _check_config(node: dict, say, lookups: "Lookups | None"):
             for rule in config.get("rules") or []:
                 if rule.get("op") not in OPERATORS:
                     say(nid, f"There's no rule '{rule.get('op')}'")
+    elif kind == "app":
+        path = config.get("path")
+        if isinstance(path, str) and path.strip() and "{{" not in path and not APP_PATH.match(path.strip()):
+            say(nid, "App request: the address is the app's server's, starting /api/")
+        if config.get("method", "POST") not in APP_METHODS:
+            say(nid, f"App request: the method is one of {', '.join(APP_METHODS)}")
     elif kind == "tool" and config.get("tool") and config["tool"] not in TOOLS:
         say(nid, f"There's no tool called {config['tool']} for workflows")
     elif kind == "foreach":
         if config.get("step_type", "prompt") not in LOOP_STEPS:
-            say(nid, "A for-each runs an agent, prompt, skill, tool, action, Python, Transcribe or Speak")
+            say(nid, "A for-each runs an agent, prompt, skill, tool, action, App request, Python, Transcribe or Speak")
         else:
             inner = {"id": nid, "type": config.get("step_type", "prompt"), "config": config.get("step") or {}}
             _check_config(inner, say, lookups)
@@ -420,8 +516,14 @@ def _check_config(node: dict, say, lookups: "Lookups | None"):
 class Lookups:
     """What a check looks up: the agents, skills, actions and models a user can use"""
 
-    def __init__(self, agents=None, skills=None, actions=None, models=None, sandbox: bool = True, speech: dict | None = None):
+    def __init__(self, agents=None, skills=None, actions=None, models=None, sandbox: bool = True, speech: dict | None = None,
+                 app: bool | None = None, contract: tuple[dict | None, str | None] | None = None):
         self.agents, self.skills, self.actions, self.models, self.sandbox = agents, skills, actions, models, sandbox
+        # Whether the workflow belongs to an app (App request steps need one); None doesn't check
+        self.app = app
+        # Its app's workflow contract and why there's none, if there isn't: what its App request steps
+        # require of the app's server. None doesn't check (no app, or nothing known of it yet)
+        self.contract = contract
         # What speech.available() says: {"listen": bool, "speak": bool}; None doesn't check
         self.speech = speech
 
@@ -437,9 +539,14 @@ class Lookups:
             say(nid, "Transcribe steps need a model that listens: an admin picks one in Settings → Models → Speech")
         if kind == "speak" and self.speech is not None and not self.speech.get("speak"):
             say(nid, "Speak steps need a model that speaks: an admin picks one in Settings → Models → Speech")
+        if kind == "app" and self.app is False:
+            say(nid, "App request steps are for an app's workflows: make it from the app's page (Workflows)")
+        if kind == "app" and self.contract is not None:
+            for problem in contract_problems(config, *self.contract):
+                say(nid, problem)
         if kind == "python" and not self.sandbox:
             say(nid, "Python steps need the sandbox, which this server doesn't have (SANDBOX_URL)")
         model = config.get("model")
-        if model and ":" not in model:
+        if model and ":" not in model and "{{" not in model:
             say(nid, f'"{model}" isn\'t "<provider>:<model>"')
 

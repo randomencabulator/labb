@@ -45,3 +45,15 @@ export function moment(iso: string) {
   if (days === -1) return `yesterday ${time}`;
   return `${date.toLocaleDateString(undefined, { weekday: "short", day: "numeric", month: "short" })}, ${time}`;
 }
+
+/** A size in bytes as people read it: KB, MB, then GB (in 1024s) */
+export function size(bytes: number) {
+  const units = [["GB", 1024 ** 3], ["MB", 1024 ** 2]] as const;
+  for (const [unit, step] of units) {
+    if (bytes >= step) {
+      const value = bytes / step;
+      return `${value < 10 ? Math.round(value * 10) / 10 : Math.round(value)} ${unit}`;
+    }
+  }
+  return `${Math.max(bytes ? 1 : 0, Math.round(bytes / 1024))} KB`;
+}

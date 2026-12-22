@@ -8,7 +8,8 @@ import pytest
 from fastapi.testclient import TestClient
 from langchain_core.messages import AIMessage
 
-from labb.server import app_keys, apps
+from labb import llm
+from labb.server import app_keys, apps, providers
 
 APP = "0123456789ab"
 JSON = {"Accept": "application/json"}
@@ -63,7 +64,8 @@ def test_turning_labb_on_gives_the_app_a_key(client, spawner, server):
     env = spawner[-1]
     assert env["LABB_URL"] == app_keys.LABB_URL and env["LABB_API_KEY"].startswith("lba_")
     assert state["key"]["shown"] == env["LABB_API_KEY"][:len(state["key"]["shown"])] != env["LABB_API_KEY"]
-    assert with_key(server, env["LABB_API_KEY"]).get("/app-api/me").json() == {"app_id": APP, "scopes": ["ask", "memories"]}
+    assert with_key(server, env["LABB_API_KEY"]).get("/app-api/me").json() == {"app_id": APP, "scopes": ["ask", "memories"],
+                                                                         "model": llm.default.spec}
 
 
 def test_an_apps_key_opens_only_the_app_api_and_only_its_scopes(client, spawner, server):
@@ -163,3 +165,36 @@ def test_running_an_agent(client, spawner, server, replies):
     run = replies[-1]
     assert run["configurable"]["agent"]["id"] == agent["id"] and "tools" not in run["configurable"]
     assert app.post("/app-api/agents/nope/ask", json={"message": "Hi"}).status_code == 404
+
+
+def test_the_app_asks_the_owners_models_and_the_one_picked_for_it(client, spawner, server, replies, monkeypatch):
+    other = "ollama:other-model"
+    monkeypatch.setattr(providers, "usable", lambda role: [{"spec": s, "name": s, "vision": None, "tools": True}
+                                                           for s in (llm.default.spec, other)])
+    app_keys.forget_model(APP)
+    turn_on(client, "memories")
+    app = with_key(server, spawner[-1]["LABB_API_KEY"])
+    # Only for an app that may ask
+    assert app.get("/app-api/models").status_code == 403
+    state = turn_on(client, "ask").json()
+    assert state["model"] is None and [m["spec"] for m in state["models"]] == [llm.default.spec, other]
+    listed = app.get("/app-api/models").json()
+    assert listed["model"] == llm.default.spec and not listed["picked"] and len(listed["models"]) == 2
+    # Picked on its page: its questions go there, unless they name one
+    assert client.put(f"/apps/{APP}/labb/model", json={"model": "ollama:not-offered"}).status_code == 400
+    assert client.put(f"/apps/{APP}/labb/model", json={"model": other}).json()["model"] == other
+    assert app.get("/app-api/models").json()["model"] == other
+    app.post("/app-api/ask", json={"message": "Hi"})
+    assert replies[-1]["configurable"]["model"] == other
+    app.post("/app-api/ask", json={"message": "Hi", "model": llm.default.spec})
+    assert replies[-1]["configurable"]["model"] == llm.default.spec
+    # A name labb can't use says where the list is
+    refused = app.post("/app-api/ask", json={"message": "Hi", "model": "nowhere:model"})
+    assert refused.status_code == 400 and "/app-api/models" in refused.json()["detail"]
+    # Back to labb's default, and gone with the app
+    assert client.put(f"/apps/{APP}/labb/model", json={"model": None}).json()["model"] is None
+    app.post("/app-api/ask", json={"message": "Hi"})
+    assert "model" not in replies[-1]["configurable"]
+    client.put(f"/apps/{APP}/labb/model", json={"model": other})
+    client.delete(f"/apps/{APP}")
+    assert app_keys.model_of(APP) is None

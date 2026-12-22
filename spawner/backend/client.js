@@ -1,7 +1,7 @@
 // An app's API, from its pages: sign-in for its own users, and its tables with the signed-in user's token.
 // Served by the API itself, so it's always the one that matches it. In a page (a module script):
 //
-//   const api = await import(`${location.protocol}//${location.hostname}:${Number(location.port) + 100}/client.js`)
+//   const api = await import(`${location.port ? `${location.protocol}//${location.hostname}:${Number(location.port) + 100}` : location.origin.replace(/^(\w+:\/\/[^.]+)/, '$1-api')}/client.js`)
 //   await api.signIn(email, password)            // or api.signUp(...)
 //   const notes = await api.from('notes').select('select=*&order=id')
 //   await api.from('notes').insert({ body: 'Hello' })

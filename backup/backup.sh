@@ -13,6 +13,10 @@
 # then docker compose up -d, and rebuild each app from its page (its images aren't in the backup).
 # The sites are sites.tar.gz: unpack it into the sites-data volume the same way,
 #   docker run --rm -v labb_sites-data:/sites -v "$PWD/backups/labb-<time>":/b alpine tar xzpf /b/sites.tar.gz -C /sites
+# Apps' storage is apps-storage.tar.gz (its files, every version, and a snapshot of what they are):
+# with apps-storage stopped, unpack it into the apps-storage-data volume the same way,
+#   docker run --rm -v labb_apps-storage-data:/s -v "$PWD/backups/labb-<time>":/b alpine tar xzpf /b/apps-storage.tar.gz -C /s
+# and it starts from the snapshot (storage/README.md).
 # Apps' databases are apps-db.sql.gz (every app's, with their roles): after docker compose up -d,
 #   gunzip -c backups/labb-<time>/apps-db.sql.gz | docker compose exec -T apps-postgres psql -U labb_apps postgres
 #
@@ -32,6 +36,8 @@ CA=${CADDY_CA_DIR:-/caddy/caddy/pki/authorities/local}
 APPS=${APPS_DIR:-/spawner}
 # The sites (labb-sites)
 SITES=${SITES_DIR:-/sites}
+# Apps' storage (labb-storage)
+STORAGE=${APPS_STORAGE_DIR:-/apps-storage}
 # The apps' Postgres, and where its admin password is
 APPS_PGHOST=${APPS_PGHOST:-}
 APPS_PGPASSWORD_FILE=${APPS_PGPASSWORD_FILE:-}
@@ -86,6 +92,20 @@ backup() {
             echo "labb-backup: packing the sites failed; no backup made" >&2
             return 1
         fi
+    fi
+    # Its snapshot (never the live database, which may be mid-write), its key, and the bytes: those
+    # only ever added or let go of, so whatever the snapshot names is there or in trash/
+    # (tar's 1 is a file that moved while it was read, a blob going to the trash: still a whole backup)
+    if [ -f "$STORAGE/snapshot.sqlite" ]; then
+        status=0
+        tar czpf "$partial/apps-storage.tar.gz" -C "$STORAGE" --exclude='./storage.sqlite*' --exclude='./tmp' \
+            --warning=no-file-changed --warning=no-file-removed . || status=$?
+        if [ "$status" -gt 1 ]; then
+            rm -rf "$partial"
+            echo "labb-backup: packing the apps' storage failed; no backup made" >&2
+            return 1
+        fi
+        chmod 600 "$partial/apps-storage.tar.gz"
     fi
     if [ -n "$APPS_PGHOST" ] && [ -f "$APPS_PGPASSWORD_FILE" ]; then
         if ! PGPASSWORD="$(cat "$APPS_PGPASSWORD_FILE")" pg_dumpall -h "$APPS_PGHOST" -U labb_apps | gzip > "$partial/apps-db.sql.gz"; then

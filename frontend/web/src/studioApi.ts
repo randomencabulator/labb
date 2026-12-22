@@ -62,6 +62,21 @@ export type WorkflowSummary = {
   steps: number;
 };
 
+/** A job an App request step follows in the app's server, as it last said */
+export type AppJob = { status: string | null; progress: unknown; message: string | null; started_at: string | null; checked_at: string | null };
+/** What a job in the app said last: its progress and message */
+export function jobText(job: AppJob) {
+  const progress = job.progress === null || job.progress === undefined ? "" : typeof job.progress === "object" ? JSON.stringify(job.progress) : String(job.progress);
+  return [progress, job.message].filter(Boolean).join(" · ");
+}
+/** A run of one of an app's workflows, as its page lists them */
+export type AppRun = {
+  id: string; workflow_id: string; workflow: string; status: string; trigger: string; queued_at: string;
+  started_at: string | null; finished_at: string | null; error: string | null; step: string | null; job: AppJob | null;
+};
+/** One of an app's workflows, as its page lists them: how many problems its draft has */
+export type AppWorkflow = WorkflowSummary & { app_id: string; problems: number };
+
 export type Workflow = Omit<WorkflowSummary, "steps"> & {
   draft: Definition;
   problems: Problem[];
@@ -175,6 +190,11 @@ export const studio = {
       { description, tz: Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC" }),
 
   workflows: () => get<WorkflowSummary[]>("/studio/workflows"),
+  /** An app's workflows (its App request steps call it, and its server can run them) */
+  appWorkflows: (appId: string) => get<AppWorkflow[]>(`/apps/${appId}/workflows`),
+  newAppWorkflow: (appId: string, name: string) => send<AppWorkflow>(`/apps/${appId}/workflows`, "POST", { name }),
+  /** Its workflows' runs going now, and the last ones that ended */
+  appWorkflowRuns: (appId: string) => get<{ live: AppRun[]; ended: AppRun[] }>(`/apps/${appId}/workflow-runs`),
   workflow: (id: string) => get<Workflow>(`/studio/workflows/${id}`),
   create: (fields: { name?: string; emoji?: string; description?: string; draft?: Definition; template?: string }) =>
     send<Workflow>("/studio/workflows", "POST", fields),

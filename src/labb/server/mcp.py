@@ -32,20 +32,8 @@ class McpError(ValueError):
     """Settings that can't be saved, said for the admin"""
 
 
-def permission(name: str, args: dict, read_only: bool, configurable: dict) -> str | None:
-    """None if the tool may run: read-only ones right away, others with a yes in the chat"""
-
-    if read_only:
-        return None
-    approve = configurable.get("approve")
-    if approve is None:
-        return "Not run: this tool changes something and needs the user's approval, which isn't possible here."
-    answer = approve(json.dumps(args, indent=2, ensure_ascii=False), [name], None, f"Use {name}?")
-    if answer in ("yes", "always"):
-        return None
-    reason = answer[1] if isinstance(answer, tuple) and len(answer) > 1 and answer[1] else None
-    said = f" They said: {reason.rstrip('.')}." if reason else ""
-    return f"Not run: the user didn't allow this tool.{said} Don't call it again unless they ask."
+# Read-only tools right away, others with a yes in the chat
+permission = mcp_client.ask_in_chat
 
 
 def saved() -> dict:

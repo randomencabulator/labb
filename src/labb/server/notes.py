@@ -10,7 +10,7 @@ from pydantic import BaseModel
 from labb.chats import conn, lock
 from labb.server import pcs
 from labb.server.auth_routes import current_user
-from labb.server.pcs_routes import person
+from labb.server.auth_routes import person
 from labb.tools import notes
 
 with lock, conn:

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useReducer, useRef, useState } from "react";
-import { type App, type AppSession, type Attachment, type ChatEvent, type SendOptions, appFreshStart, followReply, getHistory, listAppSessions, stopChat, streamChat } from "../api";
+import { type App, type AppSession, type Attachment, type ChatEvent, type SendOptions, appFreshStart, followReply, getHistory, listAppSessions, stopChat, streamChat, uploadToApp } from "../api";
 import { relativeTime } from "../format";
 import { type Part, type Turn, type TurnAction, lastModel, turnsReducer } from "../useChat";
 import { useModels } from "../useModels";
@@ -395,6 +395,7 @@ export function AppChat({ app, onReplyEnded }: { app: App; onReplyEnded: () => v
           webAvailable: true,
           skills,
           placeholder: app.legacy ? "This app can't be changed: make a new one" : "What should it do?",
+          uploadTo: (file, onProgress, signal) => uploadToApp(app.id, file, onProgress, signal),
         }}
         above={stuck && (
           <div className="app-stuck" role="status">

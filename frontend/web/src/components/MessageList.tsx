@@ -246,9 +246,22 @@ function hiddenWhenSimple(part: Part) {
   return part.kind === "thinking" || part.kind === "compact" || part.kind === "note";
 }
 
+/** The tool the reply is waiting on, if the last thing it did was call one that hasn't answered */
+function runningTool(parts: Part[]) {
+  const last = parts.at(-1);
+  return last?.kind === "tool" && last.chars === undefined ? last : null;
+}
+
+/** A tool's name as the status line says it: "build_app" is "build app" */
+function toolTitle(name: string) {
+  return name.startsWith("step: ") ? name.slice(6) : name.replaceAll("_", " ");
+}
+
 /** While a reply streams in the simple view and nothing is being written yet: what it's doing, in a word */
 function simpleStatus(parts: Part[]) {
   const last = parts.at(-1);
+  const running = runningTool(parts);
+  if (running) return `Running ${toolTitle(running.name)}…`;
   if (!last || last.kind === "thinking") return "Thinking…";
   if (last.kind === "tool" || last.kind === "compact" || last.kind === "note") return "Working…";
   if (last.kind === "text" && !last.text.trim()) return "Thinking…";
@@ -353,7 +366,12 @@ type TurnProps = {
 function TurnView({ turn, threadId, isLast, canChange, editing, onEdit, onCancelEdit, onSaveEdit, onRegenerate, canSpeak, index }: TurnProps) {
   const streaming = turn.status === "streaming";
   const simple = useChatView() === "simple";
-  const status = streaming ? (simple ? simpleStatus(turn.parts) : turn.parts.length === 0 ? "thinking…" : null) : null;
+  const running = streaming ? runningTool(turn.parts) : null;
+  const status = streaming
+    ? simple ? simpleStatus(turn.parts)
+      : turn.parts.length === 0 ? "thinking…"
+      : running ? `running ${toolTitle(running.name)}…` : null
+    : null;
   const text = turn.parts
     .filter(part => part.kind === "text")
     .map(part => part.text)

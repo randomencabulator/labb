@@ -45,9 +45,11 @@ The build checks the JSON against the format, follows every reference, makes sur
 
 ## Markdown and llms.txt
 
-Every page is also Markdown at its path plus `.md` (`/colors.md`, `/components/menu.md`, and `/index.md` for the overview). `/llms.txt` lists them for agents ([llmstxt.org](https://llmstxt.org)), and `/llms-full.txt` has them all in one file. Each HTML page links to its Markdown and names it in a `<link rel="alternate" type="text/markdown">`.
+The site is labb's whole documentation: the README as its home page, `docs/guide.md` a page per section, and the design system under `/design/`, published to GitHub Pages by `.github/workflows/pages.yml`.
 
-They're built from the same data as the pages by `docs/lib/markdown.ts`, so when a page changes, change its Markdown with it: words go in `lib/content.ts`, and anything else a page shows goes in its function in `markdown.ts`. Links in them start from the site's root; set `SITE_URL` (e.g. `https://example.github.io`) when building to make them absolute.
+Every page is also Markdown, as `index.md` in its folder (`/design/colors/index.md`, `/guide/server/index.md`, and `/index.md` for the home page). `/llms.txt` lists them for agents ([llmstxt.org](https://llmstxt.org)), and `/llms-full.txt` has them all in one file. Each HTML page links to its Markdown and names it in a `<link rel="alternate" type="text/markdown">`.
+
+labb's own pages are their Markdown files (`docs/lib/docs.ts`). The design system's are built from the same data as the pages by `docs/lib/markdown.ts`, so when a page changes, change its Markdown with it: words go in `lib/content.ts`, and anything else a page shows goes in its function in `markdown.ts`. Links in them start from the site's root; set `SITE_URL` (e.g. `https://example.github.io`) when building to make them absolute.
 
 To add a component: start from a Base UI primitive if there's one for it. Give it a folder in `packages/ui/src/components/` with its `.tsx` (`"use client"` if it uses Base UI or hooks) and its `.css`, export it from `src/index.ts`, import its CSS in `src/styles.css`, then add an entry in `docs/lib/registry.ts` and its demos in `docs/lib/demos.tsx`, and `docs/app/components/<slug>/page.tsx` (copy another; the build fails without it).
 

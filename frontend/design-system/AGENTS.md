@@ -148,14 +148,21 @@ swift/Sources/LabbDesign/
 
 ## The documentation site (`docs`)
 
+labb's documentation site, not only the design system's: the README is its home page, `docs/guide.md` a page per `##` section under `/guide/`, `docs/app-tester-design.md` at `/app-tester/` (all read from the repository's Markdown by `lib/docs.ts` when the site is built), and the design system its own section under `/design/`. `.github/workflows/pages.yml` publishes it to GitHub Pages on every push to `main` that touches them.
+
 Next.js 16 (App Router) with `output: "export"`: every page is static HTML in `docs/out`, so any static host can serve it. `PAGES_BASE_PATH=/x` builds it to live under `/x` (e.g. GitHub Pages' `/<repo>`), and `SITE_URL=https://…` makes the links in the Markdown and `llms.txt` absolute.
 
 ```
-app/                 pages: overview, colors, palette, typography, spacing, effects, ios, skill, components/<slug>
+app/page.tsx, app/guide/, app/app-tester/   labb's own pages, from the Markdown files (lib/docs.ts)
+app/images/          docs/images, which the README and the guide show
+app/design/          the design system: overview, colors, palette, typography, spacing, effects, ios, skill, components/<slug>
 app/skills/          the agent skill's files
 app/[...path]/       every page as Markdown
 app/llms.txt/, app/llms-full.txt/
-lib/content.ts       the pages' words (titles, intros, notes) and the page list
+lib/docs.ts          labb's own pages: the Markdown files split into pages, their links pointed at the site
+                     (or GitHub, for files that aren't pages), GitHub's heading ids, and each page's summary
+lib/DocArticle.tsx   one of those pages
+lib/content.ts       the design system pages' words (titles, intros, notes) and the page list
 lib/registry.ts      each component's examples: their code, shown and copied
 lib/demos.tsx        the live examples, in the registry's order
 lib/markdown.ts      every page as Markdown, llms.txt and llms-full.txt
@@ -163,13 +170,15 @@ lib/skill.ts         the agent skill (scripts/skill.ts writes it to ../skills)
 lib/ComponentPage.tsx, PageHead.tsx, Nav.tsx, CodeBlock.tsx, highlight.ts (Shiki, coloured by the code tokens)
 ```
 
-**Every page is also Markdown**, at its path plus `.md` (`/colors.md`, `/components/menu.md`, `/index.md` for the overview), listed in `/llms.txt` ([llmstxt.org](https://llmstxt.org)) and all in one file at `/llms-full.txt`. Each HTML page links to its Markdown and names it in `<link rel="alternate" type="text/markdown">`. The Markdown is generated from the same data as the HTML, which is what keeps them the same:
+**labb's own pages** come from the Markdown files as they are, so change those, not the site. A new `##` section of the guide is a new page by itself; give it a summary in `SUMMARIES` (`lib/docs.ts`). Links work as they do on GitHub: to another file's heading (`docs/guide.md#apps`), to a picture in `docs/images/`, or to any other file in the repository, which goes to GitHub. A new Markdown file for the site goes in `load()` there.
+
+**Every page is also Markdown**, as `index.md` in its folder (`/design/colors/index.md`, `/guide/server/index.md`, `/index.md` for the home page), listed in `/llms.txt` ([llmstxt.org](https://llmstxt.org)) and all in one file at `/llms-full.txt`. Each HTML page links to its Markdown and names it in `<link rel="alternate" type="text/markdown">`. The design system's Markdown is generated from the same data as the HTML, which is what keeps them the same:
 
 - **A change to a page changes its Markdown in the same change.** Words go in `lib/content.ts`, never only in a `.tsx` (`Prose` renders their backticks as code). Anything else a page shows (a table, a section) goes in that page's function in `lib/markdown.ts` too.
 - **A new page** goes in `content.ts`'s lists (the nav, `llms.txt` and `llms-full.txt` read them) and gets a function in `markdownPages()`.
-- **A new component**: its folder in `packages/ui`, its entry in `lib/registry.ts` (the Markdown shows its examples and lists their imports), its demos in `lib/demos.tsx`, and `app/components/<slug>/page.tsx` (copy another). Component pages are folders of their own, not a `[slug]` route, because a dynamic segment would catch `/components/<slug>.md` before the Markdown route; the build fails if one is missing.
+- **A new component**: its folder in `packages/ui`, its entry in `lib/registry.ts` (the Markdown shows its examples and lists their imports), its demos in `lib/demos.tsx`, and `app/design/components/<slug>/page.tsx` (copy another); the build fails if one is missing.
 
-After `npm run docs:build`, every page in `docs/out` (except 404) has a `.md` beside it; check the ones you changed. In `next dev`, a new page's `.md` can 404 until the Markdown route works out its list of pages again; any request to an `.md` (e.g. `/index.md`) does it, and the static build is never affected.
+After `npm run docs:build`, every page in `docs/out` (except 404) has an `index.md` beside its `index.html`; check the ones you changed. In `next dev`, a new page's Markdown can 404 until the Markdown route works out its list of pages again; any request to one (e.g. `/index.md`) does it, and the static build is never affected.
 
 ## The agent skill (`skills/labb-design-web`)
 
@@ -185,7 +194,7 @@ skills/labb-design-web/
 - **Generated, never edited by hand.** `docs/lib/skill.ts` writes all three from the tokens and the component registry (`npm run skill`, run by `docs:dev` and `docs:build`; `docs/scripts/skill.ts` with `tsx`), so they always list the current variables and components. `npm run typecheck` fails if the folder is stale. Its rules (the prose) are in `skill.ts`; change them there.
 - **Keep it true.** When a change affects how something should be built (a new system colour people will reach for, a new component, a changed rule here), check that `SKILL.md` still says the right thing. `skill.ts` fails the build if a colour its table names is gone.
 - **Format:** `name` matches the folder (lowercase and hyphens, up to 64), `description` up to 1024 characters and says when to use it, the body well under 500 lines (it's about 100), details in `references/` one level down. `skill.ts` checks the name and the description's length.
-- **Exposed** on the docs site at `/skills/labb-design-web/SKILL.md` (and `references/…`), with install steps on the Skill page (`/skill`) and links in `llms.txt`.
+- **Exposed** on the docs site at `/skills/labb-design-web/SKILL.md` (and `references/…`), with install steps on the Skill page (`/design/skill`) and links in `llms.txt`.
 
 ## Distribution
 
@@ -195,7 +204,7 @@ What exists now, and how each part is meant to reach its users. Both packages ar
 
 - The packages export TypeScript source (`"exports"` point at `src/*.ts`). Inside this repository that's all they need: the workspace gives them to `frontend/web/` (Vite compiles them like its own code) and the docs (Next, with `transpilePackages`), by version, with no build and no publishing. Their source has to pass both: the docs' TypeScript 5.9 and `frontend/web/`'s TypeScript 7 with its strict settings (`noUnusedLocals`, `noUnusedParameters`).
 - The token build already makes the final CSS and TypeScript (`generated/`), checked in so nothing has to run the build to use them.
-- The docs build to `docs/out`. They aren't hosted yet: GitHub Pages can't serve from this private repo on a free plan, so it's a host that builds from a private repo (Cloudflare Pages, Vercel, Netlify: root `design-system`, command `npm run build`, output `docs/out`), a workflow that pushes `docs/out` to a public repo, or a paid GitHub plan.
+- The docs build to `docs/out`, which `.github/workflows/pages.yml` publishes to GitHub Pages (the repository is public), with the base path and address Pages gives it. Pages has to be set to deploy from GitHub Actions (Settings → Pages → Source) once.
 
 ### The plan, per consumer
 
@@ -209,7 +218,7 @@ What exists now, and how each part is meant to reach its users. Both packages ar
 
 **Design tools**: the JSON is the format Tokens Studio for Figma reads. If tokens are ever edited in Figma, they come back as a change to this JSON, checked by the same build.
 
-**The docs**: the static export on a host (see above), with `llms.txt` so agents building with the system can read it.
+**The docs**: the static export on GitHub Pages (see above), with `llms.txt` so agents building with the system can read it.
 
 **The agent skill**: today, copied from `skills/labb-design-web` into a project's `.claude/skills/` or `.labb/skills/` (or a user's `~/.claude/skills/`, `~/.labb/skills/`), downloaded from the docs site, or uploaded as a zip of the folder on labb's web app's Skills page (a `SKILL.md` on its own leaves out `references/`). Once `@labb/ui` is published it ships inside it (`skills/` in the package's files), so a project that installs the components has the skill for the same version at `node_modules/@labb/ui/skills/labb-design-web`.
 

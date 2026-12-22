@@ -79,6 +79,9 @@ services:
       - sites-token:/run/labb-sites:ro
       # npx's and uvx's downloads for MCP servers, so they aren't downloaded again after an update
       - labb-cache:/home/labb/.cache
+      # Claude Code's sign-in, for the anthropic provider on a Claude plan (ANTHROPIC_AUTH=oauth in
+      # .env): its token is the key, and labb renews it here, so this is the host's own folder
+      - ${CLAUDE_DIR:-~/.claude}:/home/labb/.claude
     restart: unless-stopped
 
   # labb-web-search-crawler (crawler/): web pages as Markdown, and searches that read the results.
@@ -208,14 +211,18 @@ services:
       APP_PORT_LAST: ${APP_PORT_LAST:-9199}
       # Where apps' ports are published: 127.0.0.1 for this machine only
       APP_BIND: ${APP_BIND:-0.0.0.0}
-      # With the https profile, Caddy has apps' ports, so the containers aren't published on them
+      # With the https profile, Caddy has apps' ports, so the containers aren't published on them;
+      # nor with apps at a name each (APP_PUBLIC_URL), through the app router. APP_PUBLISH=1/0 says.
       LABB_PROFILES: ${COMPOSE_PROFILES:-}
+      APP_PUBLIC_URL: ${APP_PUBLIC_URL:-}
+      APP_PUBLISH: ${APP_PUBLISH:-auto}
       # Stop apps unused this many minutes (0: never); opening one starts it again
       APP_IDLE_MINUTES: ${APP_IDLE_MINUTES:-0}
       # Apps on this server in all (0: as many as there are ports); 10 per person either way
       APP_MAX_TOTAL: ${APP_MAX_TOTAL:-0}
       # How much an app may keep in /data (MB)
       APP_DATA_MB: ${APP_DATA_MB:-1024}
+      APP_UPLOAD_MB: ${APP_UPLOAD_MB:-512}
       # Apps' databases, on apps-postgres below (database.py); its admin password is made here on the first start
       APPS_DATABASE_ADMIN_URL: postgresql://labb_apps@apps-postgres:5432/postgres
       APPS_DATABASE_PASSWORD_FILE: /run/labb-apps-db/password
@@ -224,6 +231,11 @@ services:
       APP_DB_MB: ${APP_DB_MB:-512}
       # An app's API is on its port + this (9100 → 9200)
       APP_API_PORT_OFFSET: ${APP_API_PORT_OFFSET:-100}
+      # Apps' storage, on apps-storage below (storage.py): a bucket each, every file's history kept
+      APPS_STORAGE_URL: http://apps-storage:9000
+      APPS_STORAGE_TOKEN_FILE: /run/labb-apps-storage/token
+      # How much an app's storage may keep, its history included (MB); a full one refuses writes
+      APP_STORAGE_MB: ${APP_STORAGE_MB:-1024}
       # The app tester's scratch copies: removed after this many minutes, and at most this many at once
       APP_SCRATCH_MINUTES: ${APP_SCRATCH_MINUTES:-60}
       APP_SCRATCH_MAX_TOTAL: ${APP_SCRATCH_MAX_TOTAL:-4}
@@ -235,6 +247,7 @@ services:
       # Apps' files (their source) and their last build's log
       - spawner-data:/data
       - apps-db-secret:/run/labb-apps-db
+      - apps-storage-token:/run/labb-apps-storage:ro
     networks: [spawner, apps-db]
     read_only: true
     # Where a build's files are packed before Docker gets them
@@ -269,6 +282,31 @@ services:
       interval: 5s
       timeout: 5s
       retries: 10
+    restart: unless-stopped
+
+  # The apps' storage (storage/, labb-storage): S3, a bucket per app that turns it on, with a key that
+  # opens only that bucket, and every version of every file kept. Apps reach it on labb-apps as
+  # http://apps-storage:9000; the spawner manages it on apps-db, with the token it makes on its first
+  # start (the apps-storage-token volume). Not published: browsers never reach it.
+  apps-storage:
+    image: ghcr.io/randomencabulator/labb-storage:${LABB_VERSION:-latest}
+    environment:
+      STORAGE_TOKEN_FILE: /run/labb-apps-storage/token
+      # The largest file (or part of one) in one request (MB)
+      STORAGE_MAX_OBJECT_MB: ${STORAGE_MAX_OBJECT_MB:-5120}
+    volumes:
+      - apps-storage-data:/data
+      - apps-storage-token:/run/labb-apps-storage
+    networks: [apps, apps-db]
+    read_only: true
+    tmpfs:
+      - /tmp:size=16m
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+    pids_limit: 128
+    mem_limit: 256m
+    init: true
     restart: unless-stopped
 
   # labb-sites (sites/): static websites, each at http://<labb's host>:SITES_PORT/artifacts/<name>/, uploaded
@@ -345,6 +383,21 @@ services:
       retries: 10
     restart: unless-stopped
 
+  # The app router: apps at a name each (<id>.example.com, its API at <id>-api.example.com) instead of
+  # a port each, for a tunnel or a proxy that only carries host names. Point a wildcard name at it
+  # (*.example.com → http://127.0.0.1:9090) and set APP_PUBLIC_URL=https://{app}.example.com.
+  # See app-router/Caddyfile and docs/guide.md, Apps.
+  app-router:
+    image: caddy:2.11.9
+    ports:
+      - "${APP_ROUTER_BIND:-127.0.0.1}:${APP_ROUTER_PORT:-9090}:8080"
+    volumes:
+      - ./app-router/Caddyfile:/etc/caddy/Caddyfile:ro
+    networks: [apps]
+    read_only: true
+    cap_drop: [ALL]
+    restart: unless-stopped
+
   # https (optional): ./setup.sh https, then docker compose up -d. Caddy in front of labb on
   # 443 (http on 80 only sends people there), with certificates from its own CA on your network
   # (trust caddy-root.crt once on each device: ./setup.sh root) or Let's Encrypt's for a public
@@ -384,7 +437,7 @@ services:
   # Nightly backups (optional): docker compose --profile backup up -d. Each night at BACKUP_AT the
   # database (as SQL), secret.key (which Studio's secrets, the providers' keys and connected
   # apps' tokens are encrypted with) and people's apps (apps.tar.gz) go into ./backups/labb-<time>/, keeping the newest
-  # BACKUP_KEEP, and the sites (sites.tar.gz). One right now: docker compose run --rm backup --once
+  # BACKUP_KEEP, with the sites (sites.tar.gz) and apps' storage (apps-storage.tar.gz). One right now: docker compose run --rm backup --once
   backup:
     image: pgvector/pgvector:pg18-trixie
     profiles: [backup]
@@ -413,6 +466,8 @@ services:
       - apps-db-secret:/apps-db:ro
       # The sites (sites.tar.gz)
       - sites-data:/sites:ro
+      # Apps' storage (apps-storage.tar.gz)
+      - apps-storage-data:/apps-storage:ro
     depends_on:
       postgres:
         condition: service_healthy
@@ -439,7 +494,7 @@ networks:
   # name, as the spawner puts the apps on it by name; they reach the internet, not labb's database.
   apps:
     name: labb-apps
-  # The spawner, the apps' Postgres and the backup only: apps can't reach the spawner through it
+  # The spawner, the apps' Postgres and storage, and the backup only: apps can't reach the spawner through it
   apps-db:
     name: labb-apps-db
     internal: true
@@ -466,6 +521,8 @@ volumes:
   spawner-data:
   apps-db-secret:
   apps-postgres-data:
+  apps-storage-data:
+  apps-storage-token:
   speaches-models:
   caddy-data:
   caddy-config:

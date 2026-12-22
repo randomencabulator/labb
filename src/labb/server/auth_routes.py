@@ -28,6 +28,9 @@ CSRF_HEADER = "x-labb"
 SAFE_METHODS = {"GET", "HEAD", "OPTIONS"}
 # How often labb asks whether its login was approved
 DEVICE_POLL_SECONDS = 2
+# The user a request labb's MCP server makes for an MCP client is made as (labb_mcp.py), signed in with
+# OAuth there. It's in the ASGI scope, which only this process sets: a header can't put it there.
+MCP_USER = "labb.mcp_user"
 
 
 def bearer_key(request: Request) -> str | None:
@@ -39,6 +42,8 @@ def bearer_key(request: Request) -> str | None:
 def authenticate(request: Request) -> dict | None:
     """The user making the request, if any"""
 
+    if (signed_in := request.scope.get(MCP_USER)) is not None:
+        return signed_in
     if key := bearer_key(request):
         if not (found := auth.key_owner(key)):
             return None
@@ -82,6 +87,13 @@ def current_user(request: Request) -> dict:
     user = authenticate(request)
     if user is None:
         raise HTTPException(401, "Log in first" if auth.has_users() else "This server isn't set up yet: open it in a browser")
+    return user
+
+
+def person(request: Request, user: dict = Depends(current_user)) -> dict:
+    """Someone in the web page, with their session: what a key mustn't do (PCs' runs, approving sign-ins)"""
+    if bearer_key(request):
+        raise HTTPException(403, "An API key can't do this: it takes logging in to the web page")
     return user
 
 

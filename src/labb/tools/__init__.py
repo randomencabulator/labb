@@ -17,11 +17,13 @@ import fnmatch
 from typing import NamedTuple
 
 from labb import connections, engine
-from labb.tools import (app_tester, apps, artifacts, browser, delegate, documents, edits, files, github, gmail, goal, google_calendar, history, loop, memory,
-                            notes, notion, outlook_calendar, outlook_mail, pcs, questions, shell, skill_writing, skills, task, todo, tool_search, web)
+from labb.tools import (app_database, app_tester, app_workflows, apps, artifacts, browser, delegate, documents, edits, files, github, gmail, goal, google_calendar, history, loop, memory,
+                            notes, notion, outlook_calendar, outlook_mail, pcs, questions, shell, skill_writing, skills, storage_admin, task, todo,
+                            tool_search, web)
 
 TOOLSETS = [web, browser, documents, google_calendar, gmail, outlook_calendar, outlook_mail, github, notion, memory, skills, skill_writing,
-            delegate, files, edits, shell, task, todo, goal, notes, questions, history, loop, pcs, apps, app_tester, artifacts, tool_search]
+            delegate, files, edits, shell, task, todo, goal, notes, questions, history, loop, pcs, apps, app_workflows, app_database, app_tester, artifacts,
+            storage_admin, tool_search]
 
 # Every tool, for running the tool calls
 tools = [tool for toolset in TOOLSETS for tool in toolset.TOOLS]
@@ -62,6 +64,17 @@ def set_server_tools(new_tools: list):
         tools_by_name.pop(tool.name, None)
     server_tools[:] = new_tools
     tools_by_name.update({tool.name: tool for tool in new_tools})
+
+
+def register(toolset, new_tools: list):
+    """A toolset's tools, given by the server once it starts (app_workflows': its MCP server's)"""
+    for tool in toolset.TOOLS:
+        tools_by_name.pop(tool.name, None)
+        toolset_of.pop(tool.name, None)
+    tools[:] = [t for t in tools if t not in toolset.TOOLS] + new_tools
+    toolset.TOOLS[:] = new_tools
+    tools_by_name.update({tool.name: tool for tool in new_tools})
+    toolset_of.update({tool.name: name_of(toolset) for tool in new_tools})
 
 
 def name_of(toolset) -> str:
@@ -139,13 +152,18 @@ def offered_for(config: dict | None) -> frozenset[str] | None:
     # An app's tools are for the chat that belongs to it, which /chat checked is the user's; without
     # skills, which a small model only wanders into (its notes are the app's own: see tools/notes.py)
     if configurable.get("app") and not configurable.get("agent"):
-        allowed = ((allowed if allowed is not None else everything) | {"apps"}) - APP_CHATS_WITHOUT
+        allowed = ((allowed if allowed is not None else everything) | {"apps", "app_workflows", "app_database"}) - APP_CHATS_WITHOUT
         # And its tester, where the server has one and someone's there to answer what it asks (/chat sets it)
         if configurable.get("app_tester"):
             allowed |= {"app_tester"}
     # Never an agent's, even one whose toolsets name it
     if configurable.get("agent") and allowed is not None and "app_tester" in allowed:
         allowed = allowed - {"app_tester"}
+    # The server's storage, for admins where the server manages it (each call checks again); never an agent's
+    if configurable.get("admin") and storage_admin.enabled() and not configurable.get("agent") and not configurable.get("app"):
+        allowed = (allowed if allowed is not None else everything) | {"storage_admin"}
+    elif allowed is not None and "storage_admin" in allowed:
+        allowed = allowed - {"storage_admin"}
     # Notes are a project's, or the person's on the server: a run with neither has none
     if not notes.usable(config):
         allowed = (allowed if allowed is not None else everything) - {"notes"}

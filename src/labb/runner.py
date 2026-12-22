@@ -348,6 +348,10 @@ def tool_result(message: ToolMessage, name: str | None) -> dict:
     return event
 
 
+# The events a model call may pass on as it goes, through the graph's `custom` stream
+PROGRESS = ("token", "thinking", "tool_call", "tool_result")
+
+
 def step_events(step: dict) -> list[dict]:
     """What an engine's step did, as the tool call and result events the UIs show"""
 
@@ -426,6 +430,14 @@ def run_reply(thread_id: str, content: str | list, stop_requested: threading.Eve
                         partial = ""
                         stats.pending_chunks = 0
                         emit({"type": "retry", **retry})
+                    elif (progress := (chunk or {}).get("progress")) and progress.get("type") in PROGRESS:
+                        # A model that runs its own loop inside one call (claude_code.py) says what it's
+                        # doing as it goes: its text, thinking and tool calls
+                        if progress["type"] == "token":
+                            partial += progress["content"]
+                        if progress["type"] in ("token", "tool_call"):
+                            stats.started()
+                        emit(progress)
                     continue
                 if stop_requested.is_set():
                     stopped = True

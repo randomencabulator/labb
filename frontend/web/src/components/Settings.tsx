@@ -13,6 +13,8 @@ import {
   listAllKeys,
   listInvites,
   listKeys,
+  listMcpGrants,
+  revokeMcpGrant,
   listTrustedSites,
   listUsers,
   missingDefaults,
@@ -30,6 +32,7 @@ import { LimitsTab } from "./Limits";
 import { McpServersTab } from "./McpServers";
 import { ModelsTab } from "./Models";
 import { StatsTab } from "./Usage";
+import { StorageTab } from "./StorageAdmin";
 
 type Tab =
   | "account"
@@ -40,6 +43,7 @@ type Tab =
   | "stats"
   | "models"
   | "limits"
+  | "storage"
   | "services"
   | "mcp"
   | "integrations-setup"
@@ -70,6 +74,7 @@ const GROUPS: { label: string; admin: boolean; tabs: { id: Tab; label: string }[
       { id: "stats", label: "Stats" },
       { id: "models", label: "Models" },
       { id: "limits", label: "Limits" },
+      { id: "storage", label: "Storage" },
       { id: "services", label: "Services" },
       { id: "mcp", label: "MCP servers" },
       { id: "integrations-setup", label: "Integrations" },
@@ -338,6 +343,61 @@ function KeysTab() {
           }}
         />
       )}
+      <McpClients />
+    </>
+  );
+}
+
+/** Apps signed in to labb's MCP server with OAuth (Claude's apps, Claude Code…) */
+function McpClients() {
+  const { items, error, setError, reload } = useList(listMcpGrants);
+  const address = `${window.location.origin}/mcp`;
+  return (
+    <>
+      <h3>Apps connected with MCP</h3>
+      <p className="hint">
+        Claude's apps and other MCP clients can use all of labb as you through <code>{address}</code>. In Claude, add it under
+        Settings → Connectors → Add custom connector; you'll be sent here to approve it. Claude Code:{" "}
+        <code>claude mcp add --transport http labb {address}</code>, then <code>/mcp</code> to sign in.
+      </p>
+      {error && <div className="problem">{error}</div>}
+      {items && items.length > 0 && (
+        <table className="settings-table">
+          <thead>
+            <tr>
+              <th>App</th>
+              <th>Connected</th>
+              <th>Last used</th>
+              <th />
+            </tr>
+          </thead>
+          <tbody>
+            {items.map(grant => (
+              <tr key={grant.id} className={grant.revoked_at ? "revoked" : undefined}>
+                <td>{grant.client_name}</td>
+                <td>{when(grant.created_at)}</td>
+                <td>{when(grant.last_used_at)}</td>
+                <td>
+                  {grant.revoked_at ? (
+                    "disconnected"
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        if (!confirm(`Disconnect “${grant.client_name}”? It stops working until you connect it again.`)) return;
+                        await revokeMcpGrant(grant.id).catch(e => setError((e as Error).message));
+                        reload();
+                      }}
+                    >
+                      Disconnect
+                    </button>
+                  )}
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      )}
     </>
   );
 }
@@ -542,6 +602,7 @@ export function Settings({ user, browserOffered, route, onRoute, onClose, onLogO
             {tab === "health" && <HealthTab />}
             {tab === "models" && <ModelsTab />}
             {tab === "limits" && <LimitsTab />}
+            {tab === "storage" && <StorageTab open={route[1]} onOpen={name => onRoute(name ? ["storage", name] : ["storage"])} />}
             {tab === "services" && <ServicesTab />}
             {tab === "mcp" && <McpServersTab />}
             {tab === "integrations-setup" && <IntegrationsSetupTab />}

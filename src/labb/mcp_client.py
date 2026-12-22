@@ -18,6 +18,7 @@ web chat runs read-only tools right away and asks in the chat for the others.
 """
 
 import asyncio
+import json
 import re
 import threading
 from contextlib import AsyncExitStack
@@ -79,6 +80,22 @@ def result_text(content) -> str:
 
 # permission(tool name, args, read-only, the run's configurable): None if it may run, else why not
 Permission = Callable[[str, dict, bool, dict], str | None]
+
+
+def ask_in_chat(name: str, args: dict, read_only: bool, configurable: dict) -> str | None:
+    """A Permission for chats without a workdir: read-only tools run right away, others with a yes in the chat
+    (the server's MCP tools, and tools/storage_admin.py's)"""
+    if read_only:
+        return None
+    approve = configurable.get("approve")
+    if approve is None:
+        return "Not run: this tool changes something and needs the user's approval, which isn't possible here."
+    answer = approve(json.dumps(args, indent=2, ensure_ascii=False), [name], None, f"Use {name}?")
+    if answer in ("yes", "always"):
+        return None
+    reason = answer[1] if isinstance(answer, tuple) and len(answer) > 1 and answer[1] else None
+    said = f" They said: {reason.rstrip('.')}." if reason else ""
+    return f"Not run: the user didn't allow this tool.{said} Don't call it again unless they ask."
 
 
 class McpServers:

@@ -49,6 +49,9 @@ def work(app_id: str) -> Path:
 
 
 def has_page(app_id: str) -> bool:
+    # An imported app's own Dockerfile builds all of it: its frontend/, if any, isn't labb's to build
+    if sources.builds_itself(app_id):
+        return False
     return (sources.source(app_id) / FRONTEND / "package.json").is_file() or plain(app_id)
 
 

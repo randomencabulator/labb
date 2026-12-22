@@ -1,6 +1,7 @@
-// Every docs page as Markdown, built from the same tokens, registry and words (content.ts) as the
-// pages themselves. Served at the page's path plus .md (app/[...path]/route.ts), and listed in
-// llms.txt. When a page changes, its Markdown here changes with it.
+// Every page as Markdown. labb's own pages are their Markdown files (docs.ts), with links pointed at
+// the site; the design system's are built from the same tokens, registry and words (content.ts) as
+// the pages themselves. Served at index.md in each page's folder (app/[...path]/route.ts), and listed
+// in llms.txt. When a page changes, its Markdown here changes with it.
 import { border, colors, contrast, font, motion, palette, radius, refColors, shadow, space, z } from "@labb/tokens";
 import {
   allPages,
@@ -25,6 +26,7 @@ import {
   spaceUse,
   usage,
 } from "./content";
+import { docPages, rewriteLinks, type DocPage } from "./docs";
 import { components, type ComponentDoc } from "./registry";
 import { installSteps, SKILL_NAME, skillFiles, skillUrl } from "./skill";
 import * as ui from "@labb/ui";
@@ -65,7 +67,7 @@ function overviewMd() {
 }
 
 function colorsMd() {
-  const p = page("/colors");
+  const p = page("/design/colors");
   return [
     head(p.title, p.lede),
     ...colors.flatMap((g) => [
@@ -90,7 +92,7 @@ function colorsMd() {
 }
 
 function paletteMd() {
-  const p = page("/palette");
+  const p = page("/design/palette");
   return [
     head(p.title, p.lede),
     paletteNotes.layers,
@@ -114,7 +116,7 @@ function paletteMd() {
 }
 
 function typographyMd() {
-  const p = page("/typography");
+  const p = page("/design/typography");
   return [
     head(p.title, p.lede),
     "## Families",
@@ -145,7 +147,7 @@ function typographyMd() {
 }
 
 function spacingMd() {
-  const p = page("/spacing");
+  const p = page("/design/spacing");
   return [
     head(p.title, p.lede),
     "## Spacing",
@@ -170,7 +172,7 @@ function spacingMd() {
 }
 
 function effectsMd() {
-  const p = page("/effects");
+  const p = page("/design/effects");
   return [
     head(p.title, p.lede),
     "## Shadows",
@@ -196,7 +198,7 @@ function componentsIndexMd() {
   return [
     head(componentsPage.title, componentsPage.lede),
     'Import them from `@labb/ui`, with `@labb/ui/styles.css` and the tokens on the page.',
-    components.map((c) => `- [${c.name}](${url(markdownPath(`/components/${c.slug}`))}): ${c.about}`).join("\n"),
+    components.map((c) => `- [${c.name}](${url(markdownPath(`/design/components/${c.slug}`))}): ${c.about}`).join("\n"),
   ].join("\n\n");
 }
 
@@ -221,7 +223,7 @@ export function componentMd(doc: ComponentDoc) {
 }
 
 function iosMd() {
-  const p = page("/ios");
+  const p = page("/design/ios");
   return [
     head(p.title, p.lede),
     ios.where,
@@ -231,7 +233,7 @@ function iosMd() {
 }
 
 function skillMd() {
-  const p = page("/skill");
+  const p = page("/design/skill");
   return [
     head(p.title, p.lede),
     skillNotes.what,
@@ -244,43 +246,63 @@ function skillMd() {
   ].join("\n\n");
 }
 
+// One of labb's own pages: its part of the file, with links to the other pages' Markdown
+function docMd(p: DocPage) {
+  const body = rewriteLinks(p.source, p.file, (at, id) => url(markdownPath(at)) + (id ? `#${id}` : ""), url).trim();
+  return p.path === "/" ? body : `# ${p.title}\n\n${body}`;
+}
+
+// Every page, labb's own first, in the order the nav and llms.txt list them
+export const everyPage = () => [...docPages(), ...allPages()];
+
 // Every page's Markdown, by its .md path (without the base path)
 export function markdownPages(): Record<string, string> {
   const pages: Record<string, string> = {
+    ...Object.fromEntries(docPages().map((p) => [markdownPath(p.path), docMd(p)])),
     [markdownPath(overview.path)]: overviewMd(),
-    [markdownPath("/colors")]: colorsMd(),
-    [markdownPath("/palette")]: paletteMd(),
-    [markdownPath("/skill")]: skillMd(),
-    [markdownPath("/ios")]: iosMd(),
-    [markdownPath("/typography")]: typographyMd(),
-    [markdownPath("/spacing")]: spacingMd(),
-    [markdownPath("/effects")]: effectsMd(),
+    [markdownPath("/design/colors")]: colorsMd(),
+    [markdownPath("/design/palette")]: paletteMd(),
+    [markdownPath("/design/skill")]: skillMd(),
+    [markdownPath("/design/ios")]: iosMd(),
+    [markdownPath("/design/typography")]: typographyMd(),
+    [markdownPath("/design/spacing")]: spacingMd(),
+    [markdownPath("/design/effects")]: effectsMd(),
     [markdownPath(componentsPage.path)]: componentsIndexMd(),
   };
-  for (const c of components) pages[markdownPath(`/components/${c.slug}`)] = componentMd(c);
+  for (const c of components) pages[markdownPath(`/design/components/${c.slug}`)] = componentMd(c);
   // Each page says where its HTML is, at the end
-  for (const p of allPages()) pages[markdownPath(p.path)] += `\n\n---\n\nThis page on the web: ${url(p.path === "/" ? "/" : `${p.path}/`)}\n`;
+  for (const p of everyPage()) pages[markdownPath(p.path)] += `\n\n---\n\nThis page on the web: ${url(p.path === "/" ? "/" : `${p.path}/`)}\n`;
   return pages;
 }
+
+// What labb is, at the top of llms.txt
+const about =
+  "labb is a self-hosted AI assistant: a web chat for everyone at home, an agent in every terminal, and apps it builds, on your own models. This site is its documentation (the README, the guide and design notes) and its design system.";
 
 // llms.txt (https://llmstxt.org): what the site is, then every page's Markdown
 export function llmsTxt() {
   const link = (p: { path: string; title: string; lede: string }) => `- [${p.title}](${url(markdownPath(p.path))}): ${p.lede}`;
+  const docs = docPages();
   return [
-    `# ${site.name}`,
-    `> ${site.summary}`,
-    `Every page is also Markdown at its path plus \`.md\` (the overview is \`/index.md\`). [llms-full.txt](${url("/llms-full.txt")}) has all of them in one file.`,
-    "## Foundations",
+    "# labb",
+    `> ${about}`,
+    `Every page is also Markdown, as \`index.md\` next to it (the home page's is \`/index.md\`). [llms-full.txt](${url("/llms-full.txt")}) has all of them in one file.`,
+    "## Docs",
+    docs.filter((p) => p.group === "docs").map(link).join("\n"),
+    "## Design notes",
+    docs.filter((p) => p.group === "notes").map(link).join("\n"),
+    `## Design system: foundations`,
+    `${site.summary}`,
     [overview, ...foundations].map(link).join("\n"),
-    "## Resources",
+    "## Design system: resources",
     [...resources.map(link), `- [${SKILL_NAME} (SKILL.md)](${skillUrl()}): the agent skill itself, with references/tokens.md and references/components.md next to it`].join("\n"),
-    "## React components",
-    [componentsPage, ...components.map((c) => ({ path: `/components/${c.slug}`, title: c.name, lede: c.about }))].map(link).join("\n"),
+    "## Design system: React components",
+    [componentsPage, ...components.map((c) => ({ path: `/design/components/${c.slug}`, title: c.name, lede: c.about }))].map(link).join("\n"),
   ].join("\n\n") + "\n";
 }
 
 // llms-full.txt: every page's Markdown in one file, in the same order
 export function llmsFullTxt() {
   const pages = markdownPages();
-  return [`# ${site.name}`, `> ${site.summary}`, ...allPages().map((p) => pages[markdownPath(p.path)].trim())].join("\n\n---\n\n") + "\n";
+  return ["# labb", `> ${about}`, ...everyPage().map((p) => pages[markdownPath(p.path)].trim())].join("\n\n---\n\n") + "\n";
 }

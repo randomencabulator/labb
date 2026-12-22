@@ -3,8 +3,11 @@ import {
   LOGGED_OUT,
   type User,
   acceptInvite,
+  answerConnectRequest,
   answerDeviceLogin,
+  getConnectRequest,
   getDeviceLogin,
+  type ConnectRequest,
   getInvite,
   getStatus,
   logIn,
@@ -13,14 +16,16 @@ import {
 } from "../api";
 import { Logo, Wordmark } from "./Icons";
 
-// Links into the page: ?invite=<token> (joining), ?device=<code> (approving labb --login) and
-// ?setup=<token> (creating the first account, the link the server prints when it starts)
+// Links into the page: ?invite=<token> (joining), ?device=<code> (approving labb --login),
+// ?connect=<id> (approving an MCP client's sign-in, oauth.py) and ?setup=<token> (creating the first
+// account, the link the server prints when it starts)
 const params = new URLSearchParams(window.location.search);
 const inviteToken = params.get("invite");
 const deviceCode = params.get("device");
+const connectId = params.get("connect");
 const setupToken = params.get("setup");
 
-/** Drop ?invite / ?device / ?setup from the address once they're done with */
+/** Drop ?invite / ?device / ?connect / ?setup from the address once they're done with */
 function clearLink() {
   window.history.replaceState(null, "", window.location.pathname);
 }
@@ -162,6 +167,70 @@ function DevicePage({ code, user, onDone }: { code: string; user: User; onDone: 
   );
 }
 
+/** An MCP client (Claude's app, Claude Code…) asking to use labb as you: approving sends you back to it */
+function ConnectPage({ id, onDone }: { id: string; onDone: () => void }) {
+  const [found, setFound] = useState<ConnectRequest | null>(null);
+  const [state, setState] = useState<"loading" | "waiting" | "sending" | "denied" | "gone">("loading");
+  const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    getConnectRequest(id).then(
+      request => {
+        setFound(request);
+        setState("waiting");
+      },
+      () => setState("gone"),
+    );
+  }, [id]);
+
+  const answer = async (approve: boolean) => {
+    try {
+      setState("sending");
+      const next = await answerConnectRequest(id, approve);
+      if (!approve) setState("denied");
+      // Back to the app, which gets a code or the no
+      window.location.assign(next);
+    } catch (e) {
+      setError((e as Error).message);
+      setState("waiting");
+    }
+  };
+
+  return (
+    <Card title="Connect to labb">
+      {state === "loading" && <p>…</p>}
+      {state === "gone" && <p>This sign-in isn't waiting any more. Start it again from the app that sent you here.</p>}
+      {(state === "waiting" || state === "sending") && found && (
+        <>
+          <p>
+            <b>{found.client_name}</b> wants to use labb as <b>{found.username}</b>
+            {found.role === "admin" && <> (an admin)</>}: everything you can do here, through labb's MCP server.
+          </p>
+          <p className="hint">
+            Approving sends you back to <b>{found.redirect_host}</b>. Only approve if you just added labb there yourself. You can
+            disconnect it any time in Settings → API keys.
+          </p>
+          {error && <div className="problem">{error}</div>}
+          <div className="auth-actions">
+            <button type="button" disabled={state === "sending"} onClick={() => answer(false)}>
+              Deny
+            </button>
+            <button type="button" className="primary" disabled={state === "sending"} onClick={() => answer(true)}>
+              Approve
+            </button>
+          </div>
+        </>
+      )}
+      {state === "denied" && <p>Denied: {found?.client_name} isn't connected.</p>}
+      {state === "gone" && (
+        <button type="button" className="primary" onClick={onDone}>
+          Go to the chat
+        </button>
+      )}
+    </Card>
+  );
+}
+
 function InvitePage({ token, onJoined }: { token: string; onJoined: () => void }) {
   const [valid, setValid] = useState<boolean | null>(null);
 
@@ -203,6 +272,7 @@ export function AuthGate({ children }: { children: (user: User, onLogOut: () => 
   const [status, setStatus] = useState<AuthStatus | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [device, setDevice] = useState(deviceCode);
+  const [connect, setConnect] = useState(connectId);
 
   const refresh = useCallback(() => {
     getStatus().then(
@@ -264,7 +334,7 @@ export function AuthGate({ children }: { children: (user: User, onLogOut: () => 
   if (!status.user) {
     if (inviteToken) return <InvitePage token={inviteToken} onJoined={refresh} />;
     return (
-      <Card title={device ? "Log in to approve labb" : "Log in"}>
+      <Card title={device ? "Log in to approve labb" : connect ? "Log in to connect an app" : "Log in"}>
         <CredentialsForm
           submitLabel="Log in"
           newAccount={false}
@@ -278,6 +348,17 @@ export function AuthGate({ children }: { children: (user: User, onLogOut: () => 
     );
   }
 
+  if (connect) {
+    return (
+      <ConnectPage
+        id={connect}
+        onDone={() => {
+          clearLink();
+          setConnect(null);
+        }}
+      />
+    );
+  }
   if (device) {
     return (
       <DevicePage

@@ -92,6 +92,7 @@ labb        # uses Ollama at http://localhost:11434; set OLLAMA_HOST in ~/.labb/
 - Memories of your preferences, and notes the agent keeps on longer jobs. You can read and edit both.
 - Web search through DuckDuckGo, and a crawler that turns pages into Markdown. Optionally, a browser the agent can click through; you type passwords and card numbers yourself.
 - MCP servers, added from the browser, and [Agent Skills](https://agentskills.io) (`SKILL.md`).
+- labb as an MCP server: use all of it from Claude's apps or Claude Code, signed in with your labb account ([Using labb from Claude](docs/guide.md#using-labb-from-claude-and-other-mcp-clients)).
 - Google Calendar and Gmail, connected per person.
 - Any model provider: Ollama, Ollama Cloud, OpenAI, Anthropic, or any server with an OpenAI-compatible API (LM Studio, vLLM, llama.cpp, OpenRouter, Groq). Admins pick which models people can use.
 - Engines: the agent's core (its prompt, steps and context handling) can be forked, edited and compared. See [Engines](docs/guide.md#engines).
@@ -144,7 +145,7 @@ labb reads `frontend/src/App.jsx` and `backend/app.py`, adds a table for the exp
   <img alt="The Expenses app running inside labb at build 4, with this month's totals by category and a Download CSV button, and the chat beside it where labb added the CSV report" src="docs/images/apps.png">
 </picture>
 
-Every build is saved as a git version, so you can go back to any of them from **History**. You can also edit the files yourself, set environment variables and secrets, give the app its own database, or let it call labb's models with a key of its own. See [Apps](docs/guide.md#apps).
+Every build is saved as a git version, so you can go back to any of them from **History**. You can also edit the files yourself, set environment variables and secrets, give the app its own database or file storage (S3, with every version of every file kept), or let it call labb's models with a key of its own. Admins see every app's storage in Settings → Storage, or manage it by asking labb, or from any MCP client. See [Apps](docs/guide.md#apps).
 
 ## The terminal agent
 
@@ -175,11 +176,12 @@ Settings are read from `.env` (see [`.env.example`](.env.example)). Admins can a
 | `EMBED_MODEL` | `embeddinggemma` | Ollama model for documents and memories, until an admin picks one in Settings → Models → Search |
 | `PORT` | `8000` | Web server port |
 | `APP_PORT_FIRST`, `APP_PORT_LAST` | `9100`, `9199` | Ports for apps, one each |
+| `APP_PUBLIC_URL` | | Behind a tunnel: apps at a name each, e.g. `https://{app}.example.com` ([Apps](docs/guide.md#apps)) |
 | `TASK_WORKERS` | `1` | Tasks that run at once |
 
 Per-project and per-user settings go in `.labb/settings.json` ([Settings files](docs/guide.md#settings-files)). Speech, HTTPS, the browser and the other optional services are described in the [guide](docs/guide.md#server).
 
-The Compose file runs these next to the server: `labb-web-search-crawler` (search and page reading), `labb-sandbox` (Studio's Python, no internet), `labb-browser` (the agent's browser, on its own network), `labb-spawner` (builds and runs apps; the only service with the Docker socket), `labb-sites` (static websites, uploaded as one archive each: [sites](docs/guide.md#sites)) and `speaches` (local speech). The crawler and browser images are about 1.8 GB each, mostly Chromium.
+The Compose file runs these next to the server: `labb-web-search-crawler` (search and page reading), `labb-sandbox` (Studio's Python, no internet), `labb-browser` (the agent's browser, on its own network), `labb-spawner` (builds and runs apps; the only service with the Docker socket), `labb-sites` (static websites, uploaded as one archive each: [sites](docs/guide.md#sites)), `labb-storage` (apps' S3 storage, with every file's history) and `speaches` (local speech). The crawler and browser images are about 1.8 GB each, mostly Chromium.
 
 ## Security
 

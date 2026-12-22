@@ -7,6 +7,7 @@ import httpx
 import pytest
 from fastapi.testclient import TestClient
 
+from labb.server import app as server
 from labb.server import apps
 
 ID = "0123456789ab"
@@ -18,7 +19,7 @@ JSON = {"Accept": "application/json"}
 @pytest.fixture
 def spawner(monkeypatch):
     """A stand-in for labb-spawner: what it was asked, apps kept by owner, and where apps were checked"""
-    calls, kept, probed, files = [], {}, [], {"Dockerfile": "FROM busybox"}
+    calls, kept, probed, files, uploaded = [], {}, [], {"Dockerfile": "FROM busybox"}, {}
     settings = {"variables": [], "data": {"path": "/data", "size": 0, "limit": 1024}}
 
     def handle(request: httpx.Request) -> httpx.Response:
@@ -54,6 +55,9 @@ def spawner(monkeypatch):
             if path:
                 return httpx.Response(200, json={"path": path, "content": files[path]})
             return httpx.Response(200, json=[{"path": p, "size": len(c)} for p, c in sorted(files.items())])
+        if len(parts) == 4 and parts[2] == "uploads" and request.method == "PUT":
+            uploaded[parts[3]] = request.read()
+            return httpx.Response(200, json={"name": parts[3], "path": f"/data/uploads/{parts[3]}", "size": len(uploaded[parts[3]])})
         if len(parts) == 3 and parts[2] == "search":
             q = request.url.params["q"]
             return httpx.Response(200, json={"matches": [{"path": p, "line": 1, "column": c.index(q), "text": c, "ranges": [[c.index(q), c.index(q) + len(q)]]}
@@ -77,6 +81,24 @@ def spawner(monkeypatch):
                 return httpx.Response(200, json={"users": [{"id": USER, "email": "ann@example.com"}], "total": 1,
                                                  "offset": int(request.url.params.get("offset", 0))})
             return httpx.Response(204)
+        if len(parts) >= 3 and parts[2] == "storage":
+            asked = dict(request.url.params)
+            if parts[3:] == ["file"] and request.method == "GET":
+                kind = {"a.html": "text/html", "cat.png": "image/png"}.get(asked["key"].rsplit("/", 1)[-1], "text/plain")
+                return httpx.Response(200, stream=httpx.ByteStream(b"<script>alert(1)</script>"), headers={"content-type": kind})
+            if parts[3:] == ["file"] and request.method == "PUT":
+                return httpx.Response(200, json={"key": asked["key"], "body": request.content.decode(),
+                                                 "type": request.headers.get("content-type")})
+            if parts[3:]:
+                return httpx.Response(200, json={"asked": asked, "body": json.loads(request.content) if request.content else None})
+            if request.method == "POST":
+                app["storage"] = True
+                return httpx.Response(200, json={"enabled": True, "bucket": f"app-{ID}", "app": app})
+            if request.method == "DELETE":
+                app["storage"] = False
+                return httpx.Response(200, json={"app": app})
+            return httpx.Response(200, json={"available": True, "enabled": app.get("storage", False),
+                                             **({"keep_versions": json.loads(request.content)["keep_versions"]} if request.method == "PATCH" else {})})
         if len(parts) >= 3 and parts[2] == "database":
             if parts[3:] == ["dump"]:
                 return httpx.Response(200, stream=httpx.ByteStream(b"-- dump"), headers={"content-type": "application/sql"})
@@ -120,7 +142,7 @@ def spawner(monkeypatch):
     monkeypatch.setattr(apps, "SPAWNER_TOKEN", "secret")
     monkeypatch.setattr(apps, "client", httpx.AsyncClient(transport=httpx.MockTransport(handle)))
     monkeypatch.setattr(apps, "answers", answers)
-    return {"calls": calls, "kept": kept, "probed": probed}
+    return {"calls": calls, "kept": kept, "probed": probed, "uploaded": uploaded}
 
 
 def test_your_apps(client, spawner, accounts):
@@ -182,6 +204,28 @@ def test_on_https_it_opens_with_https(client, spawner):
     client.post("/apps", json={"name": "Mine"})
     behind_caddy = TestClient(server.app, base_url="https://labb.lan", headers={"Authorization": client.headers["Authorization"]})
     assert behind_caddy.post(f"/apps/{ID}/open").json()["url"] == f"https://labb.lan:{PORT}/"
+
+
+def test_behind_a_tunnel_it_opens_at_its_own_name(client, spawner, monkeypatch):
+    monkeypatch.setattr(apps, "APP_PUBLIC_URL", "https://{app}.example.com")
+    client.post("/apps", json={"name": "Mine"})
+    opened = client.post(f"/apps/{ID}/open", headers={"Host": "labb.example.com"}).json()
+    assert opened == {"url": f"https://{ID}.example.com/", "origin": f"https://{ID}.example.com", "ready": True}
+
+
+def test_its_api_is_at_its_name_and_api(monkeypatch):
+    from starlette.requests import Request
+    request = Request({"type": "http", "scheme": "http", "headers": [(b"host", b"labb.lan")], "path": "/"})
+    assert apps.app_origin(request, 9200, ID, api=True) == "http://labb.lan:9200"
+    monkeypatch.setattr(apps, "APP_PUBLIC_URL", "https://{app}.example.com")
+    assert apps.app_origin(request, 9200, ID, api=True) == f"https://{ID}-api.example.com"
+
+
+def test_app_public_url_without_the_app_in_it_is_left_alone(client, spawner, monkeypatch):
+    # Every app at one address would be wrong, so it's not used
+    monkeypatch.setattr(apps, "APP_PUBLIC_URL", "https://apps.example.com")
+    client.post("/apps", json={"name": "Mine"})
+    assert client.post(f"/apps/{ID}/open", headers={"Host": "labb.lan"}).json()["url"] == f"http://labb.lan:{PORT}/"
 
 
 def test_an_app_from_before_ports_says_to_make_it_again(client, spawner):
@@ -337,6 +381,37 @@ def test_a_database_through_the_server(client, spawner, accounts):
     assert member.post(f"/apps/{ID}/database/query", json={"sql": "select 1"}).status_code == 404
 
 
+def test_storage_through_the_server(client, spawner, accounts):
+    from labb.server import app as server
+    client.post("/apps", json={"name": "Mine"})
+    assert client.get(f"/apps/{ID}/storage", headers=JSON).json() == {"available": True, "enabled": False}
+    made = client.post(f"/apps/{ID}/storage").json()
+    assert made["bucket"] == f"app-{ID}" and made["app"]["storage"] is True and "upstream" not in made["app"]
+    assert client.patch(f"/apps/{ID}/storage", json={"keep_versions": 5}).json()["keep_versions"] == 5
+    assert client.patch(f"/apps/{ID}/storage", json={"keep_versions": -1}).status_code == 422
+    listed = client.get(f"/apps/{ID}/storage/files", params={"prefix": "docs/"}, headers=JSON).json()
+    assert listed["asked"]["prefix"] == "docs/" and listed["asked"]["owner"]
+    assert client.get(f"/apps/{ID}/storage/history", params={"key": "a b.txt"}, headers=JSON).json()["asked"]["key"] == "a b.txt"
+    restored = client.post(f"/apps/{ID}/storage/restore", json={"key": "a.txt", "version": "v1"}).json()
+    assert restored["body"] == {"key": "a.txt", "version": "v1"}
+    sent = client.put(f"/apps/{ID}/storage/file", params={"key": "up/é.txt"}, content=b"hello", headers={"Content-Type": "text/plain"}).json()
+    assert sent == {"key": "up/é.txt", "body": "hello", "type": "text/plain"}
+    deleted = client.delete(f"/apps/{ID}/storage/file", params={"key": "a.txt", "version": "v2"}).json()
+    assert deleted["asked"]["version"] == "v2"
+    # What the app's users stored never runs as one of labb's pages: a download, sandboxed, its type only if it's a plain image
+    got = client.get(f"/apps/{ID}/storage/download", params={"key": "x/a.html"}, headers={"Sec-Fetch-Mode": "navigate", "Accept": "text/html"})
+    assert got.content == b"<script>alert(1)</script>"
+    assert got.headers["content-type"] == "application/octet-stream" and got.headers["content-disposition"].startswith('attachment; filename="a.html"')
+    assert got.headers["x-content-type-options"] == "nosniff" and "sandbox" in got.headers["content-security-policy"]
+    assert client.get(f"/apps/{ID}/storage/download", params={"key": "cat.png"}).headers["content-type"] == "image/png"
+    assert client.delete(f"/apps/{ID}/storage").json()["app"]["storage"] is False
+    member = TestClient(server.app, headers={"Authorization": f"Bearer {accounts['member'][1]}", **JSON})
+    for method, path in [("GET", "/storage"), ("POST", "/storage"), ("DELETE", "/storage"), ("GET", "/storage/files"),
+                         ("GET", "/storage/history?key=a"), ("GET", "/storage/download?key=a"), ("DELETE", "/storage/file?key=a"),
+                         ("PUT", "/storage/file?key=a")]:
+        assert member.request(method, f"/apps/{ID}{path}").status_code == 404, path
+
+
 def test_an_api_through_the_server(client, spawner, accounts):
     from labb.server import app as server
     client.post("/apps", json={"name": "Mine"})
@@ -390,3 +465,49 @@ def test_an_apps_notes_are_its_own_and_go_with_it(client, spawner, accounts):
     assert notes.store.read(accounts["admin"][0]["id"], ID) == ""
     # Your own notes as the other tests expect them
     client.post("/notes", json={"action": "replace", "text": ""})
+
+
+def test_a_big_upload_streams_past_the_servers_request_limit_to_the_app(client, spawner, monkeypatch):
+    monkeypatch.setattr(server, "MAX_REQUEST_BYTES", 1000)
+    made = client.post("/apps", json={"name": "Shop"}).json()
+    sent = client.put(f"/apps/{made['id']}/uploads/items.csv", content=b"x" * 5000)
+    assert sent.status_code == 200, sent.text
+    assert sent.json() == {"name": "items.csv", "path": "/data/uploads/items.csv", "size": 5000}
+    assert spawner["uploaded"]["items.csv"] == b"x" * 5000
+    # Only that route: anything else is held to the limit
+    assert client.put(f"/apps/{made['id']}/files/a.txt", json={"content": "x" * 5000}).status_code == 413
+    # And only the person's own app
+    spawner["kept"][made["id"]]["owner"] = "someone-else"
+    assert client.put(f"/apps/{made['id']}/uploads/items.csv", content=b"x").status_code == 404
+
+
+def test_an_uploaded_file_is_named_in_the_message_not_put_in_it(monkeypatch):
+    from labb.server import app_tools
+    asked = []
+
+    def call(method, path, user_id, timeout=60, **kwargs):
+        asked.append((method, path, user_id, kwargs.get("params")))
+        if not path.endswith("/uploads/items.csv"):
+            raise ValueError("No upload 'other.csv'")
+        return httpx.Response(200, json={"name": "items.csv", "path": "/data/uploads/items.csv", "size": 48_200_000,
+                                         "kind": "text", "start_line": 1, "lines": ["id,name", "1,Tea"]},
+                              request=httpx.Request(method, "http://spawner" + path))
+
+    monkeypatch.setattr(app_tools, "call", call)
+    request = server.ChatRequest(message="Import these", thread_id=f"app-{ID}",
+                                 attachments=[{"name": "items.csv", "kind": "upload", "data": "items.csv"}])
+    notes = server.upload_notes(request, {"id": ID, "name": "Shop"}, "me")
+    content = server.message_content(request, "me", uploaded=notes)
+    assert content.startswith("Import these") and '<file path="items.csv">' in content
+    assert "/data/uploads/items.csv (48.2 MB), lines 1-2:\nid,name\n1,Tea" in content and "read_upload" in content
+    assert asked == [("GET", f"/apps/{ID}/uploads/items.csv", "me", {"end_line": server.UPLOAD_PREVIEW_LINES})]
+    # Not in another chat, and not one that isn't there
+    with pytest.raises(server.HTTPException) as refused:
+        server.upload_notes(request, None, "me")
+    assert "only an app's chat" in refused.value.detail
+    with pytest.raises(server.HTTPException):
+        server.message_content(request, "me")
+    missing = server.ChatRequest(message="x", attachments=[{"name": "other.csv", "kind": "upload", "data": "other.csv"}])
+    with pytest.raises(server.HTTPException) as refused:
+        server.upload_notes(missing, {"id": ID, "name": "Shop"}, "me")
+    assert "No upload" in refused.value.detail
