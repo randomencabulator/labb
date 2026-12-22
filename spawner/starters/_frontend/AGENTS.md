@@ -121,10 +121,10 @@ happened after an action with `toast`.
   `src/lib/api.js` (the Python and Node starters have it), `await api("/api/items")`, or
   `api("/api/items", { method: "POST", body: { title } })`: JSON both ways, and a failed call throws
   an `Error` with what the server said, for `toast.error(error.message)`.
-- **The app's database API**, if it's on: load its client from the API's port, with the comment that
-  keeps Vite from bundling it:
+- **The app's database API**, if it's on: load its client from the API's port (or, where apps are at a
+  name each, its name with `-api`), with the comment that keeps Vite from bundling it:
   ```js
-  const api = await import(/* @vite-ignore */ `${location.protocol}//${location.hostname}:${Number(location.port) + 100}/client.js`);
+  const api = await import(/* @vite-ignore */ `${location.port ? `${location.protocol}//${location.hostname}:${Number(location.port) + 100}` : location.origin.replace(/^(\w+:\/\/[^.]+)/, '$1-api')}/client.js`);
   ```
 - Never put secrets or keys in the page: everything here is sent to the browser.
 

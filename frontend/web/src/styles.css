@@ -771,6 +771,9 @@ button.primary { background: var(--accent-fill); border-color: var(--accent-fill
 .file-text { display: flex; flex-direction: column; min-width: 0; line-height: 1.25; }
 .file-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 500; }
 .file-size { color: var(--muted); font-size: 11px; }
+/* Going up to the app: a bar along its bottom */
+.file-chip.uploading { position: relative; overflow: hidden; }
+.file-chip.uploading::after { content: ""; position: absolute; left: 0; bottom: 0; height: 2px; width: calc(var(--done, 0) * 100%); background: var(--accent-fill); transition: width .2s; }
 .file-chip .remove {
   position: absolute;
   top: -6px;
@@ -1852,6 +1855,12 @@ body.resizing-x iframe, body.resizing-y iframe { pointer-events: none; }
   .app-chat-side { height: 42%; }
   .app-stage { min-height: 160px; }
 }
+/* On a phone the chat takes the whole page; the bar's Chat button goes back to the app (kept loaded, only hidden) */
+@media (max-width: 800px) {
+  .app-main.chatting > .app-body { display: none; }
+  .app-main.chatting > .app-chat-side { flex: 1 1 0; height: auto; min-height: 0; border-top: 0; }
+  .app-main.chatting > .app-chat-side .try-chat.app-chat { min-height: 0; }
+}
 .app-output { flex: 1; margin: 0; padding: 8px 12px; overflow: auto; font: 12px/1.45 var(--mono, ui-monospace, monospace); background: var(--code-bg); white-space: pre-wrap; word-break: break-all; }
 .app-build-result { padding: 6px 12px; font-size: 13px; border-bottom: 1px solid var(--border); }
 .app-files { flex: 1; display: flex; min-height: 0; }
@@ -1885,6 +1894,9 @@ body.resizing-x iframe, body.resizing-y iframe { pointer-events: none; }
 .app-settings-side { display: flex; flex-direction: column; gap: 22px; min-width: 0; }
 .app-scopes { display: flex; flex-direction: column; gap: 4px; font-size: 13px; }
 .app-scopes label { display: flex; align-items: flex-start; gap: 6px; }
+.app-labb-model { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 10px; font-size: 13px; }
+.app-labb-model select { max-width: 100%; }
+.app-labb-model .hint { flex-basis: 100%; margin: 0; }
 .app-settings-actions .muted { font-size: 12.5px; align-self: center; }
 .app-settings .hint { margin: 0 0 10px; }
 .app-variables { border-collapse: collapse; width: 100%; }
@@ -1982,6 +1994,13 @@ body.resizing-x iframe, body.resizing-y iframe { pointer-events: none; }
 .app-versions li button { display: flex; flex-direction: column; align-items: flex-start; gap: 1px; white-space: normal; padding: 6px 12px; }
 .app-versions li button b { font-weight: 600; font-size: 13px; }
 .app-versions li button .muted { font-size: 11.5px; }
+.app-version-moves { display: flex; gap: 6px; padding: 4px 12px 8px; border-bottom: 1px solid var(--border); margin-bottom: 4px; }
+.app-version-moves button { flex: 1; font-size: 12.5px; padding: 4px 8px; }
+/* Newer than where the files are: undone, to go forward to */
+.app-versions li.app-version-ahead button b { color: var(--muted); font-weight: 500; }
+.app-version-tag { display: inline-block; margin-right: 5px; padding: 0 5px; border-radius: 4px; font-size: 10.5px; font-weight: 600; background: var(--active); color: var(--text); }
+.app-version-group { margin: 10px 12px 2px; font-size: 11.5px; }
+.app-version-details { margin: 0; padding: 8px 14px; border-bottom: 1px solid var(--border); white-space: pre-wrap; font: 12.5px/1.45 inherit; font-family: inherit; color: var(--muted); max-height: 9em; overflow: auto; }
 .app-diff .diff-head { font-weight: 700; color: var(--muted); }
 .app-diff .diff-hunk { color: var(--syn-function); }
 .app-diff .diff-add { color: var(--syn-tag); background: color-mix(in srgb, var(--syn-tag) 10%, transparent); }
@@ -2117,3 +2136,47 @@ body.resizing-x iframe, body.resizing-y iframe { pointer-events: none; }
 /* Settings → Models → Search (components/Models.tsx) */
 .embedding-options { margin: 0 0 10px; padding-left: 18px; }
 .embedding-options li { margin: 2px 0; }
+
+/* An app's workflows (AppWorkflows.tsx): the list, and Studio's builder in the panel */
+.app-workflows { padding: 8px 12px; overflow: auto; min-height: 0; }
+.app-workflow-open { display: flex; flex-direction: column; flex: 1; min-height: 0; }
+.app-workflow-open > .builder { flex: 1; min-height: 0; height: auto; }
+.app-workflow-bar { display: flex; align-items: center; gap: 10px; padding: 4px 0; }
+.app-workflow-open > .app-workflow-bar { padding: 4px 12px; border-bottom: 1px solid var(--border); }
+.app-workflow-list { list-style: none; margin: 8px 0 0; padding: 0; display: grid; gap: 6px; }
+.app-workflow-row { display: flex; align-items: center; gap: 10px; width: 100%; text-align: left; padding: 8px 10px; }
+/* Removing an app (Apps.tsx's RemoveAppDialog) */
+.modal.remove-app { width: min(520px, 100%); padding: 18px 20px; display: block; }
+.modal.remove-app h3 { margin: 0 0 8px; }
+.remove-app-actions { justify-content: flex-end; flex-wrap: wrap; gap: 8px; margin-top: 14px; }
+/* Apps from GitHub (GitHubApps.tsx) */
+.github-token { margin: 8px 0; }
+.app-github { padding: 8px 12px; overflow: auto; min-height: 0; }
+.app-github h4 { margin: 10px 0 4px; font-size: 13px; }
+.github-changes { list-style: none; margin: 0; padding: 0; font-size: 13px; display: grid; gap: 2px; }
+.github-kind { display: inline-block; min-width: 62px; font-size: 11px; text-transform: uppercase; color: var(--muted); }
+.github-kind.added { color: var(--ok, #2e7d32); }
+.github-kind.removed { color: var(--error); }
+.github-state { font-size: 11px; text-transform: uppercase; padding: 1px 6px; border-radius: 8px; border: 1px solid var(--border); }
+.github-state.open { color: var(--ok, #2e7d32); }
+.github-state.merged { color: var(--accent); }
+.github-pr { display: grid; gap: 6px; margin-top: 10px; max-width: 720px; }
+.github-push h4 { margin: 6px 0 0; }
+.github-push > p { margin: 0; }
+.github-versions { margin: 0; padding-left: 22px; font-size: 13px; display: grid; gap: 2px; }
+.github-versions .muted { font-size: 11.5px; }
+.github-push > button.link { justify-self: start; font-size: 12.5px; }
+.github-diff { max-height: 360px; overflow: auto; border: 1px solid var(--border); border-radius: 6px; }
+.github-how { margin: 4px 0; }
+/* An app's workflows' runs (AppWorkflows.tsx): those going now, with the job they follow */
+.app-runs { margin: 4px 0 10px; }
+.app-runs h4 { margin: 6px 0; font-size: 13px; }
+.app-run-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 4px; }
+.app-run { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; font-size: 13px; }
+.app-run.live { padding: 6px 8px; border: 1px solid var(--border); border-radius: 6px; position: relative; overflow: hidden; }
+.app-run.live > .run-now-bar { position: absolute; left: 0; top: 0; bottom: 0; width: 3px; }
+.app-run-job { flex-basis: 100%; }
+/* An imported app with no Dockerfile yet (GitHubApps.tsx's RunSetup) */
+.run-setup { margin: 16px; padding: 16px; border: 1px solid var(--border); border-radius: 8px; background: var(--surface); max-width: 820px; }
+.run-setup h3 { margin: 0 0 6px; }
+.field-inline { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; }

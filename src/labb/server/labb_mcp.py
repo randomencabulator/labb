@@ -27,8 +27,9 @@ from labb.server.auth_routes import MCP_USER, bearer_key
 
 router = APIRouter()
 
-# Routes the tools don't reach: signing in, keys, OAuth, MCP itself, and installing labb on a PC
-BLOCKED = ("/auth", "/keys", "/oauth", "/mcp", "/.well-known", "/admin/keys", "/install.sh", "/wheels")
+# Routes the tools don't reach: signing in (labb's, and apps' hand-off from it), keys, OAuth, MCP
+# itself, and installing labb on a PC
+BLOCKED = ("/auth", "/app-auth", "/__labb", "/keys", "/oauth", "/mcp", "/.well-known", "/admin/keys", "/install.sh", "/wheels")
 MAX_BYTES = 2_000_000
 MAX_CHARS = 60_000
 CALL_SECONDS = 120

@@ -124,7 +124,7 @@ def test_signing_in_and_using_labb(accounts):
     # As the admin: an admin's routes too
     assert not tool(tokens["access_token"], "labb_get", {"path": "/admin/users"})["isError"]
     # Never what makes keys or signs in
-    for path in ("/keys", "/auth/status", "/oauth/grants", "/mcp", "/admin/keys", "/apps/../keys"):
+    for path in ("/keys", "/auth/status", "/oauth/grants", "/mcp", "/admin/keys", "/apps/../keys", "/app-auth/start", "/__labb/login"):
         refused = tool(tokens["access_token"], "labb_get", {"path": path})
         assert refused["isError"], path
 

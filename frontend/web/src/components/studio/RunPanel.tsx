@@ -1,6 +1,7 @@
 // A run as it goes: each step's status, input and output; approvals; stopping and running again
 import { type FormEvent, useEffect, useRef, useState } from "react";
-import { type Definition, type Run, type StepState, studio } from "../../studioApi";
+import { type AppJob, type Definition, type Run, type StepState, jobText, studio } from "../../studioApi";
+import type { Model } from "../../api";
 import { toast } from "../Toaster";
 import { StepIcon } from "../Icons";
 import { moment } from "../../format";
@@ -23,8 +24,10 @@ function seconds(start: string | null, end: string | null) {
 type Input = { name: string; label?: string; type?: string; required?: boolean; default?: unknown };
 
 /** The Start step's inputs, asked before a run */
-export function RunForm({ definition, onStart, onCancel, busy, label }: {
+export function RunForm({ definition, onStart, onCancel, busy, label, models = [] }: {
   definition: Definition;
+  // For Model inputs: the models to pick from
+  models?: Model[];
   onStart: (inputs: Record<string, unknown>) => void;
   onCancel: () => void;
   busy: boolean;
@@ -54,7 +57,13 @@ export function RunForm({ definition, onStart, onCancel, busy, label }: {
                 {input.label || input.name}
                 {input.required && <span className="required"> *</span>}
               </span>
-              {input.type === "long_text" ? (
+              {input.type === "model" ? (
+                <select value={String(values[input.name] ?? "")} required={input.required}
+                  onChange={e => setValues({ ...values, [input.name]: e.target.value })}>
+                  <option value="">Default</option>
+                  {models.map(m => <option key={m.spec} value={m.spec}>{m.name}</option>)}
+                </select>
+              ) : input.type === "long_text" ? (
                 <textarea rows={4} value={String(values[input.name] ?? "")} required={input.required}
                   onChange={e => setValues({ ...values, [input.name]: e.target.value })} />
               ) : (
@@ -275,7 +284,14 @@ export function RunPanel({ runId, onClose, onBack, onSteps, onOpenRun, onOpenCha
         <div className="run-now">
           <span className="run-now-bar" aria-hidden />
           {current ? (
-            <>{current.state!.status === "waiting" ? "Waiting at" : "Now at"} <b>{current.node.label || current.node.key}</b></>
+            <>
+              {current.state!.status === "waiting" ? "Waiting at" : "Now at"} <b>{current.node.label || current.node.key}</b>
+              {(() => {
+                // An App request following a job in the app: what the job said last
+                const job = (current.state!.input as { job?: AppJob } | null)?.job;
+                return job ? <span className="run-job"> · job {job.status ?? "running"}{jobText(job) ? `: ${jobText(job)}` : ""}</span> : null;
+              })()}
+            </>
           ) : run.status === "queued" ? "Queued: it starts in a moment" : "Working…"}
         </div>
       )}

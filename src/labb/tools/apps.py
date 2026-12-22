@@ -21,7 +21,7 @@ DESCRIPTION = "Change, build and check the app this chat belongs to"
 # Not in "all tools": only the app's own chat has it
 ONLY_IF_ALLOWED = True
 RUN_TOGETHER = ("list_app_files", "read_app_file", "app_logs", "look_at_app", "app_history", "app_version_diff", "db_schema", "db_query",
-                "storage_files", "storage_file_history")
+                "storage_files", "storage_file_history", "github_status", "list_uploads", "read_upload")
 
 # Set by the server: has `files`, `read_text`, `write`, `delete`, `build`, `logs` and `look`, each
 # `(config, ...)` returning text, or raising ValueError with what went wrong
@@ -41,10 +41,13 @@ PROMPT = (
     "data-style and data-font on <html> in frontend/index.html. Packages for the page go in frontend/package.json with "
     "exact versions (no lockfile: never write one). An app from the Blank starter has a plain page instead: frontend/index.html "
     "(and any other files beside it) with no package.json, served as it is with no build, until the page gets a package.json.\n"
-    "- Its server, if it has one, in backend/: FastAPI (main.py) or Express (server.js), only for the JSON API under /api/ "
+    "- Its server, if it has one, in backend/: FastAPI (main.py) or Express in TypeScript (server.ts), only for the JSON API under /api/ "
     "that the page calls (`api('/api/items')` from `@/lib/api`). It never serves the page. Read backend/AGENTS.md before "
-    "changing it: items.py (or items.js) is the example to copy for each thing the app keeps, with its table in "
-    "db/migrations/. `build_app` builds the server and runs the new one; leave backend/Dockerfile as it is. Packages go "
+    "changing it: items.py (or items.ts) is the example to copy for each thing the app keeps, with its table in "
+    "db/migrations/. A Node server is TypeScript that Node runs as it is (imports end in .ts, `import type` for types, no "
+    "enum or namespace), and each build checks its types first: a type error fails the build with its file and line; "
+    "write a Node server from before (server.js) in TypeScript when you change it a lot, as backend/AGENTS.md says. "
+    "`build_app` builds the server and runs the new one; leave backend/Dockerfile as it is. Packages go "
     "in backend/requirements.txt or backend/package.json, with exact versions that exist. An app without backend/ is "
     "its page only.\n"
     "The server runs as an unprivileged user with a read-only filesystem but /tmp (wiped at each start) and /data, kept "
@@ -59,19 +62,30 @@ PROMPT = (
     "waits for its build. For the server, `build_app`, then `look_at_app('/api/…')` and `app_logs` (its errors). A build "
     "that crashes as it starts fails, with the error it wrote, and the last good one runs again: fix that line of that "
     "file. Don't stop at a change that isn't checked.\n"
-    "Data: the starters' backend/db.py (db.js) keeps it in SQLite at /data/app.db, or in Postgres once the app has a "
+    "Data: the starters' backend/db.py (db.ts) keeps it in SQLite at /data/app.db, or in Postgres once the app has a "
     "database (DATABASE_URL; list_app_files says), with the same calls either way: db.query, db.one, db.execute, `?` "
     "for values. Tables only from migrations, db/migrations/0001_name.sql, 0002_….sql, each run once in name order (for "
     "Postgres at each build, where one that fails fails the build; for SQLite as the server starts). A migration that ran "
     "can't be edited: write the next one. Write SQL both take: TEXT ids made by the server, BOOLEAN, TIMESTAMP. "
     "`db_schema` shows the Postgres database's tables and migrations, `db_query` runs a read-only query on it.\n"
+    "Files the user uploads in this chat (big ones, or not text) aren't in the message: it says where each is, "
+    "/data/uploads/<name>, and how it starts. `read_upload` reads more of one; `copy_upload` puts one into the app's "
+    "files (an image for its page); the app's server reads big ones from that path itself (an import, a migration "
+    "script), so never paste their contents into a file.\n"
+    "Something that takes long in the app's server (reading sites, a big import) is a job: its endpoint starts it in "
+    "the background and answers at once with {\"status_url\": \"/api/jobs/<id>\"}, and that address answers "
+    "{\"status\": \"running\" | \"done\" | \"failed\", \"progress\", \"message\", \"result\", \"error\", "
+    "\"cancel_url\"}, kept up to date as it goes (its state in /data or the database). A workflow's App request step "
+    "with follow on then runs as long as the job, showing its progress (workflow_guide says more).\n"
     "An app the user let use labb (list_app_files says so) can ask labb's models, run the user's agents, search their "
-    "documents and use their memories, from its server, with labb.py (Python) or labb.js (Node): `add_labb_helper` puts "
-    "one in the app's backend/ if it hasn't got it; e.g. `labb.ask(\"...\")` gives {\"text\", \"conversation\"}. Never from "
+    "documents, use their memories and run the app's workflows, from its server, with labb.py (Python) or labb.ts (Node): `add_labb_helper` puts "
+    "one in the app's backend/ if it hasn't got it; e.g. `labb.ask(\"...\")` gives {\"text\", \"conversation\"}. Leave out "
+    "`model` so its questions go to the model the user picks for the app on its page (Settings → Use labb); `labb.models()` "
+    "lists the ones it may name, never guess one. Never from "
     "the app's pages or JavaScript in the browser: LABB_API_KEY is the app's secret, so pages ask the app's own server.\n"
     "Files people upload or the app makes (images, documents, exports) go in the app's storage once it has it "
     "(list_app_files says; the user turns it on, on its Storage tab): S3, a bucket of its own, every version of each file "
-    "kept. From its server only, with storage.py (Python) or storage.js (Node) from backend/ (`add_storage_helper` if "
+    "kept. From its server only, with storage.py (Python) or storage.ts (Node) from backend/ (`add_storage_helper` if "
     "it hasn't got it): put(key, data, content_type), get(key), files(prefix), delete(key) (remove in Node), "
     "history(key), restore(key, version). Keys are paths, e.g. `users/<id>/avatar.png`; serve them through an /api/ "
     "route, since the storage isn't reachable from browsers. `storage_files` and `storage_file_history` show what's "
@@ -79,7 +93,7 @@ PROMPT = (
     "only needs itself can stay in /data.\n"
     "An app whose database API is on (db_schema says) can also use its tables straight from its page, with no server "
     "code (Postgres only, so its migrations can be Postgres's own SQL). In the React "
-    "code: `const api = await import(/* @vite-ignore */ `${location.protocol}//${location.hostname}:${Number(location.port) + 100}"
+    "code: `const api = await import(/* @vite-ignore */ `${location.port ? `${location.protocol}//${location.hostname}:${Number(location.port) + 100}` : location.origin.replace(/^(\\w+:\\/\\/[^.]+)/, '$1-api')}"
     "/client.js`)` (the comment keeps Vite from bundling it), then `api.from('items').select('select=*&order=id')`, `.insert({...})`, `.update('id=eq.3', {...})`, "
     "`.remove('id=eq.3')`, `api.rpc('fn', {...})` (PostgREST underneath: /rest/<table>?select=…&name=eq.…). Requests run as "
     "the `anon` role, or `authenticated` once someone has signed in, and have only what a migration grants them, e.g. "
@@ -100,13 +114,33 @@ PROMPT = (
     "Each signed-in user then sees and changes only their rows, whatever the page sends. Never grant such a table to anon. "
     "For anything anon may write, turn on row-level security with a policy too. The page shows a sign-in form while "
     "`api.user()` is null. The user sees, disables and removes the app's users on its Database tab.\n"
-    "Every build saves the app's files as a version: `app_history` lists them, `app_version_diff` shows what one "
-    "changed, and `restore_app_version` puts the files back as they were (the page goes live again by itself; build for "
-    "the server). Use it to undo a change that broke the app, or when the user asks to go back.\n"
+    "Instead of a sign-in of its own, the app can be behind labb's: the user picks who can open it in the app's Settings "
+    "(anyone, anyone with an account on this labb, or only them; only where apps have a name each). Then only they get "
+    "in, and the app's server reads who it is from the `X-Labb-User` (username) and `X-Labb-User-Id` headers of each "
+    "request (labb sets them; nobody else can), its pages from `GET /__labb/me` → `{\"user\": {\"id\", \"username\"} or "
+    "null, \"access\"}`; `/__labb/logout` signs out. When the user wants people to log in with their labb account, tell "
+    "them to choose it there, and key the app's data on that id rather than making accounts.\n"
+    "The app's files are in git: each of your replies that changed them is saved as a version (a commit) when it ends, "
+    "with what the user asked as its message, so finish a change (built and checked) within the reply. `app_history` "
+    "lists the versions, `app_version_diff` shows what one changed, and `restore_app_version` moves the files to one, "
+    "back or forward, like undo and redo (the page goes live again by itself; build for the server). Use it to undo a "
+    "change that broke the app, or when the user asks to go back.\n"
     "Keep the app's own name, and keep it small and working at every step. Tell the user what you changed, briefly, "
     "once it works.\n"
     "Your notes here are this app's own, kept for its sessions: how it's built, what was decided, what's left. The "
-    "user's other notes aren't in them, and nothing you write here reaches their other chats."
+    "user's other notes aren't in them, and nothing you write here reaches their other chats.\n"
+    "An app imported from GitHub (list_app_files says so) is the repository's own code, not built the way above: its own "
+    "Dockerfile builds all of it (there's no page built apart, whatever its folders), at build_app, and it serves on $PORT "
+    "(8080); it runs read-only but /tmp and /data, as an unprivileged user (an image whose binary needs a capability, "
+    "like Caddy's, has to copy it first: see .labb/Dockerfile if labb wrote one). Files in .labb/ are labb's own (how "
+    "it runs the app): they're never part of a pull request. Keep to the repository's own layout and "
+    "conventions. Its changes go back to GitHub only as a pull request, from a branch of labb's own: github_status says "
+    "what isn't on GitHub yet, and open_pull_request pushes it and opens (or adds to) its pull request, only when the "
+    "user asks for one, and once it builds and works. Nothing is ever pushed to its main or default branch.\n"
+    "An app made here can have a private GitHub repository of its own: create_github_repo makes it, or connect_github_repo "
+    "links it to one the user has (only when the user asks), and push_to_github commits its changes there, to its "
+    "default branch; once it has one, each good build is usually pushed by itself (github_status says). One connected to "
+    "a repository with code of its own is like an imported app: its changes go back as a pull request."
 )
 
 
@@ -131,6 +165,22 @@ def _run(config: RunnableConfig | None, action: str, *args) -> str:
 
 # Files node can check without running them
 NODE_CHECKED = (".js", ".cjs", ".mjs")
+# TypeScript, which node runs by leaving out the types: its stripper parses it (`node --check` can't),
+# and says the line first in its stack (":12"). The types themselves are checked when the server builds.
+TYPESCRIPT = (".ts", ".mts", ".cts")
+STRIP_TYPES = """
+const [path] = process.argv.slice(1);
+let text = "";
+process.stdin.setEncoding("utf8").on("data", part => (text += part)).on("end", () => {
+  try {
+    require("node:module").stripTypeScriptTypes(text, { mode: "strip" });
+  } catch (error) {
+    const line = /^:(\\d+)\\n/.exec(String(error.stack));
+    console.error(`${path}${line ? `:${line[1]}` : ""}: SyntaxError: ${error.message}`);
+    process.exit(1);
+  }
+});
+"""
 CHECK_SECONDS = 10
 
 
@@ -151,6 +201,16 @@ def syntax_problem(path: str, content: str) -> str | None:
             json.loads(content)
         except ValueError as e:
             return f"{path}: not valid JSON: {e}"
+    elif suffix in TYPESCRIPT and not path.endswith(".d.ts") and (node := shutil.which("node")):
+        try:
+            done = subprocess.run([node, "--no-warnings", "-e", STRIP_TYPES, path], input=content, capture_output=True,
+                                  text=True, timeout=CHECK_SECONDS)
+        except (OSError, subprocess.TimeoutExpired):
+            return None
+        # A node too old to have the stripper says nothing about the file
+        if done.returncode == 0 or "stripTypeScriptTypes is not a function" in done.stderr:
+            return None
+        return done.stderr.strip() or None
     elif suffix in NODE_CHECKED and (node := shutil.which("node")):
         with tempfile.TemporaryDirectory() as folder:
             file = Path(folder) / Path(path).name
@@ -353,7 +413,7 @@ def delete_app_file(path: str, config: RunnableConfig = None) -> str:
 
 @tool
 def add_labb_helper(language: str, config: RunnableConfig = None) -> str:
-    """Put labb's helper into the app's backend/: labb.py ("python") or labb.js ("node"), with ask, ask_agent, agents,
+    """Put labb's helper into the app's backend/: labb.py ("python") or labb.ts ("node"; labb.js for a server still in JavaScript), with ask, models, ask_agent, agents,
     search_documents, memories, recall and remember, for the app's server code to call labb as the user. It only
     works once the user lets the app use labb (list_app_files says whether they have).
 
@@ -365,7 +425,7 @@ def add_labb_helper(language: str, config: RunnableConfig = None) -> str:
 
 @tool
 def add_storage_helper(language: str, config: RunnableConfig = None) -> str:
-    """Put the storage helper into the app's backend/: storage.py ("python") or storage.js ("node"), with put, get,
+    """Put the storage helper into the app's backend/: storage.py ("python") or storage.ts ("node"; storage.js for a server still in JavaScript), with put, get,
     files, delete, history and restore for the app's files in its storage (S3, every version kept). New apps have it
     already; it works once the user turns the app's storage on (list_app_files says whether they have).
 
@@ -419,14 +479,15 @@ def build_app(config: RunnableConfig = None) -> str:
 
 @tool
 def app_history(config: RunnableConfig = None) -> str:
-    """The app's versions (one is saved at each build), newest first: each one's id, when, what it was, and which
-    files it changed; and the files changed since the last one."""
+    """The app's versions (one is saved at the end of each chat reply that changed its files, and at builds from its
+    page), newest first: each one's id, when, what it was, and which files it changed; which one the files are at
+    now and which are newer (to go forward to); and the files changed since."""
     return _run(config, "history")
 
 
 @tool
 def app_version_diff(version: str, config: RunnableConfig = None) -> str:
-    """What one version changed, as a diff; or "unsaved" for what changed since the last version.
+    """What one version changed, as a diff; or "unsaved" for what changed since the current version.
 
     Args:
         version: a version's id (its start, as app_history lists it), or "unsaved"
@@ -436,8 +497,8 @@ def app_version_diff(version: str, config: RunnableConfig = None) -> str:
 
 @tool
 def restore_app_version(version: str, config: RunnableConfig = None) -> str:
-    """Put the app's files back as they were in a version (saved as a new version, so it can be undone too; changes
-    not built are kept in a version first). Build afterwards to run them.
+    """Move the app's files to a version, back or forward, like undo and redo: the newer versions stay, to go forward
+    to again (changes not saved yet are saved as a version first). Build afterwards to run its server.
 
     Args:
         version: the version's id (its start, as app_history lists it)
@@ -482,6 +543,79 @@ def look_at_app(path: str = "/", config: RunnableConfig = None) -> str:
     return _run(config, "look", path)
 
 
+@tool
+def github_status(config: RunnableConfig = None) -> str:
+    """The app's GitHub repository (imported from it, or its own) and branch, the files changed here that aren't
+    on GitHub yet, its pull request (if any) and whether the branch has newer commits."""
+    return _run(config, "github_status")
+
+
+@tool
+def open_pull_request(title: str, description: str = "", config: RunnableConfig = None) -> str:
+    """For an app imported from GitHub (or connected to a repository with code of its own): push its changes to a branch of labb's own (labb/…) and open a pull request
+    to the branch it came from, or add them to its pull request if one is open. Never pushes to that branch or the
+    default one. Only when the user asks for a pull request (it publishes the changes on GitHub); build and check
+    the app first. title: what the change does; description: why, and how it was checked."""
+    return _run(config, "open_pull_request", title, description)
+
+
+@tool
+def create_github_repo(name: str = "", config: RunnableConfig = None) -> str:
+    """For an app made here, with no repository yet: make a private GitHub repository of the user's for it and
+    push its files there. Only when the user asks for one. name: the repository's name (the app's if empty)."""
+    return _run(config, "create_github_repo", name)
+
+
+@tool
+def connect_github_repo(repo: str, config: RunnableConfig = None) -> str:
+    """For an app made here, with no repository yet: connect it to a GitHub repository the user has already (owner/name).
+    An empty one (or one with only a README, LICENSE or .gitignore) gets the app's files pushed to its default branch,
+    and then each good build; one with code of its own is only linked, and the app's files go back as a pull request.
+    Only when the user asks."""
+    return _run(config, "connect_github_repo", repo)
+
+
+@tool
+def push_to_github(message: str = "", how: str = "main", config: RunnableConfig = None) -> str:
+    """For an app with a repository of its own (create_github_repo made it): push its versions since the last push
+    as one commit, straight to that repository's default branch (how "main") or as a pull request (how
+    "pull_request"), as the user asks. Build and check the app first. message: what the change does (empty: named
+    after the versions)."""
+    return _run(config, "push_to_github", message, how)
+
+
+@tool
+def list_uploads(config: RunnableConfig = None) -> str:
+    """The files the user uploaded to the app through this chat (kept in its /data/uploads/), with their sizes."""
+    return _run(config, "list_uploads")
+
+
+@tool
+def read_upload(name: str, start_line: int = 1, end_line: int = 0, config: RunnableConfig = None) -> str:
+    """Read part of a file the user uploaded: a text file's lines (at most 400 at a time; it may be far too big to read
+    whole), or what's in an archive, or what kind of file it is.
+
+    Args:
+        name: the upload's name, e.g. "items.csv"
+        start_line: the first line to show (from 1)
+        end_line: the last line to show; leave out for 100 lines
+    """
+    return _run(config, "read_upload", name, start_line, end_line)
+
+
+@tool
+def copy_upload(name: str, to: str, config: RunnableConfig = None) -> str:
+    """Copy a file the user uploaded into the app's files (e.g. an image or font for its page, under frontend/public/,
+    or a small data file it ships with); big files stay in /data/uploads/, where the app's server reads them.
+
+    Args:
+        name: the upload's name
+        to: its path in the app, e.g. "frontend/public/logo.png"
+    """
+    return _run(config, "copy_upload", name, to)
+
+
 TOOLS = [list_app_files, read_app_file, write_app_file, edit_app_file, delete_app_file, add_labb_helper, add_storage_helper,
          build_app, app_logs, look_at_app, app_history, app_version_diff, restore_app_version, db_schema, db_query,
-         storage_files, storage_file_history, restore_storage_file]
+         storage_files, storage_file_history, restore_storage_file, github_status, open_pull_request,
+         create_github_repo, connect_github_repo, push_to_github, list_uploads, read_upload, copy_upload]

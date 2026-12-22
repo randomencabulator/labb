@@ -1,7 +1,9 @@
 """Studio's tables, in the server's database.
 
-- `workflows`: the draft being edited (JSON), the published version's number, sharing, and the
-  automatic triggers' state (the webhook token's hash, the next scheduled time).
+- `workflows`: the draft being edited (JSON), the published version's number, sharing, the
+  automatic triggers' state (the webhook token's hash, the next scheduled time), and the app it
+  belongs to (`app_id`, one of the owner's apps: its App request steps call that app, and the app
+  can start it through /app-api), if any.
 - `workflow_versions`: each published definition, never changed; runs say which one they used.
 - `workflow_runs` and `workflow_steps`: every run, and every step of it with its input, output,
   branch, tokens and time, written as the step ends (so a run can pause and go on).
@@ -11,6 +13,8 @@
 
 import json
 import uuid
+
+from labb.db import add_column
 from datetime import datetime, timezone
 
 from labb.chats import conn, lock
@@ -24,6 +28,7 @@ with lock, conn:
         "webhook_hash TEXT UNIQUE, next_run TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL)"
     )
     conn.execute("CREATE INDEX IF NOT EXISTS workflows_by_user ON workflows (user_id)")
+    add_column(conn, "workflows", "app_id", "TEXT")
     conn.execute(
         "CREATE TABLE IF NOT EXISTS workflow_versions ("
         "workflow_id TEXT NOT NULL, version INTEGER NOT NULL, definition TEXT NOT NULL, published_at TEXT NOT NULL, "
@@ -72,17 +77,18 @@ def _loads(text, default=None):
 # --- Workflows -----------------------------------------------------------------------
 
 WORKFLOW_COLUMNS = ("w.id, w.user_id, u.username, w.name, w.emoji, w.description, w.draft, w.published_version, "
-                    "w.shared, w.enabled, w.webhook_hash, w.next_run, w.created_at, w.updated_at")
+                    "w.shared, w.enabled, w.webhook_hash, w.next_run, w.created_at, w.updated_at, w.app_id")
 WORKFLOW_FROM = "workflows w LEFT JOIN users u ON u.id = w.user_id"
 
 
 def _workflow(row, viewer: str | None = None) -> dict:
     (wid, user_id, username, name, emoji, description, draft, published, shared, enabled, webhook_hash,
-     next_run, created_at, updated_at) = row
+     next_run, created_at, updated_at, app_id) = row
     return {"id": wid, "owner_id": user_id, "owner": username, "mine": viewer is None or viewer == user_id,
             "name": name, "emoji": emoji, "description": description, "draft": _loads(draft, {}),
             "published_version": published, "shared": bool(shared), "enabled": bool(enabled),
-            "webhook": webhook_hash is not None, "next_run": next_run, "created_at": created_at, "updated_at": updated_at}
+            "webhook": webhook_hash is not None, "next_run": next_run, "created_at": created_at, "updated_at": updated_at,
+            "app_id": app_id}
 
 
 def get_workflow(workflow_id: str, viewer: str | None = None) -> dict | None:
@@ -109,18 +115,38 @@ def list_workflows(user_id: str) -> list[dict]:
     return [_workflow(row, user_id) for row in rows]
 
 
+def app_workflows(user_id: str, app_id: str) -> list[dict]:
+    """The workflows of one of this user's apps, most recently changed first"""
+
+    with lock:
+        rows = conn.execute(
+            f"SELECT {WORKFLOW_COLUMNS} FROM {WORKFLOW_FROM} WHERE w.user_id = ? AND w.app_id = ? ORDER BY w.updated_at DESC",
+            (user_id, app_id),
+        ).fetchall()
+    return [_workflow(row, user_id) for row in rows]
+
+
+def unlink_app(user_id: str, app_id: str) -> int:
+    """This user's workflows of an app that's gone become plain ones; how many there were"""
+
+    with lock, conn:
+        return conn.execute("UPDATE workflows SET app_id = NULL, updated_at = ? WHERE user_id = ? AND app_id = ?",
+                            (now(), user_id, app_id)).rowcount
+
+
 def count_workflows(user_id: str) -> int:
     with lock:
         return conn.execute("SELECT COUNT(*) FROM workflows WHERE user_id = ?", (user_id,)).fetchone()[0]
 
 
-def insert_workflow(user_id: str, name: str, emoji: str, description: str, draft: dict, shared: bool) -> str:
+def insert_workflow(user_id: str, name: str, emoji: str, description: str, draft: dict, shared: bool,
+                    app_id: str | None = None) -> str:
     workflow_id, at = new_id(), now()
     with lock, conn:
         conn.execute(
-            "INSERT INTO workflows (id, user_id, name, emoji, description, draft, shared, created_at, updated_at) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
-            (workflow_id, user_id, name, emoji, description, json.dumps(draft), int(shared), at, at),
+            "INSERT INTO workflows (id, user_id, name, emoji, description, draft, shared, created_at, updated_at, app_id) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (workflow_id, user_id, name, emoji, description, json.dumps(draft), int(shared), at, at, app_id),
         )
     return workflow_id
 

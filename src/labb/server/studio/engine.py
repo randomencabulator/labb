@@ -49,8 +49,24 @@ def utcnow() -> str:
 
 # --- Starting ------------------------------------------------------------------------
 
-def coerce_inputs(definition: dict, given: dict) -> dict:
-    """The Start step's inputs from what was given: defaults filled in, types checked"""
+def usable_models(user_id: str) -> list[str]:
+    """The models this person may pick (as /models lists them): what a Model input may be"""
+    from labb import llm
+    from labb.server import auth, providers
+
+    user = auth.get_user(user_id)
+    found = []
+    for spec in providers.offered(user["role"] if user else "member"):
+        try:
+            found.append(llm.load(spec).spec)
+        except ValueError:
+            pass
+    return found
+
+
+def coerce_inputs(definition: dict, given: dict, user_id: str | None = None) -> dict:
+    """The Start step's inputs from what was given: defaults filled in, types checked (a Model
+    input: one of the models the run's owner may pick, or empty for the default)"""
 
     trigger = nodes.trigger_of(definition) or {}
     values = {}
@@ -70,14 +86,19 @@ def coerce_inputs(definition: dict, given: dict) -> dict:
                 raise RunError(f"{spec.get('label') or name} is a number")
         elif kind == "boolean":
             value = value if isinstance(value, bool) else str(value).strip().lower() in ("1", "true", "yes", "on")
+        elif kind == "model":
+            value = str(value).strip()
+            if user_id is not None and value not in (usable := usable_models(user_id)):
+                raise RunError(f"{spec.get('label') or name} is a model you can use: one of {', '.join(usable) or 'none'}")
         else:
             value = str(value)
         values[name] = value
     return values
 
 
-def lookups(user_id: str) -> nodes.Lookups:
-    """What this user's steps can use: their agents, skills and actions"""
+def lookups(user_id: str, workflow: dict | None = None) -> nodes.Lookups:
+    """What this user's steps can use: their agents, skills and actions; with the workflow, also
+    whether it belongs to an app (for App request steps)"""
 
     from labb import skills
     from labb.server import agents
@@ -90,7 +111,19 @@ def lookups(user_id: str) -> nodes.Lookups:
         actions={a["id"] for a in store.list_actions(user_id)},
         sandbox=sandbox.available(),
         speech=speech.available(),
+        app=bool(workflow.get("app_id")) if workflow is not None else None,
+        contract=_contract(user_id, workflow),
     )
+
+
+def _contract(user_id: str, workflow: dict | None):
+    """What its app's server offers workflows, for an app's workflow with App request steps"""
+    if not workflow or not workflow.get("app_id") or not any(
+            n.get("type") == "app" or (n.get("type") == "foreach" and (n.get("config") or {}).get("step_type") == "app")
+            for n in (workflow.get("draft") or {}).get("nodes", [])):
+        return None
+    from labb.server import app_workflows
+    return app_workflows.contract_for(workflow["app_id"], user_id)
 
 
 def definition_for(workflow: dict, draft: bool) -> tuple[dict, int | None]:
@@ -106,12 +139,12 @@ def start(workflow: dict, user_id: str, *, trigger: str, inputs: dict | None = N
     """Queue a run of a workflow for `user_id`; returns its id. Raises RunError."""
 
     definition, version = definition_for(workflow, draft)
-    problems = nodes.check(definition, lookups(user_id))
+    problems = nodes.check(definition, lookups(user_id, workflow))
     if problems:
         raise RunError(f"{workflow['name']} can't run yet: {problems[0]['message']}")
     if store.active_runs(user_id) >= (most := limits.get("workflow_active")):
         raise RunError(f"You have {most} runs going already; wait for one to end")
-    values = {**coerce_inputs(definition, inputs or {}), **(extra or {})}
+    values = {**coerce_inputs(definition, inputs or {}, user_id), **(extra or {})}
     run_id = store.insert_run(workflow["id"], user_id, version, definition, trigger, values)
     submit(run_id, quiet=quiet)
     return run_id
@@ -208,7 +241,7 @@ def execute(run_id: str) -> dict | None:
     def run_node(nid: str, context: dict, attempt_from: int):
         node = by_id[nid]
         retries = max(0, min(int(node.get("retries") or 0), limits.get("workflow_retries")))
-        step = Step(run_id, run["user_id"], name, node["key"], stop)
+        step = Step(run_id, run["user_id"], name, node["key"], stop, workflow.get("app_id") if workflow else None, nid)
         for attempt in range(attempt_from, retries + 1):
             try:
                 return steps.run(node, context, step), attempt
@@ -218,6 +251,7 @@ def execute(run_id: str) -> dict | None:
                 time.sleep(min(2 ** attempt, 10))
 
     running: dict = {}
+    tick = time.monotonic()
     with ThreadPoolExecutor(limits.get("workflow_parallel"), thread_name_prefix=f"run-{run_id[:6]}") as pool:
         while True:
             changed = True
@@ -245,6 +279,11 @@ def execute(run_id: str) -> dict | None:
             if not running:
                 break
             done, _ = wait(list(running), timeout=1, return_when=FIRST_COMPLETED)
+            # Time a step spends following an app's job is the app's: the run's clock waits (the step has its own limit)
+            now_tick = time.monotonic()
+            if steps.following(run_id):
+                deadline += now_tick - tick
+            tick = now_tick
             if time.monotonic() > deadline and not timed_out:
                 timed_out = True
                 failure = failure or f"Took longer than {minutes} minutes"

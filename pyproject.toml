@@ -8,6 +8,7 @@ license-files = ["LICENSE"]
 authors = [{ name = "Random Encabulator" }]
 requires-python = ">=3.14"
 dependencies = [
+    "claude-agent-sdk>=0.2.189",
     "ddgs>=9.16.0",
     "fastapi>=0.159.1",
     "httpx>=0.28.1",

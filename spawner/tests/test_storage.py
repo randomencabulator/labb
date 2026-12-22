@@ -160,9 +160,19 @@ def test_a_scratch_copy_gets_an_empty_bucket_of_its_own(http, docker, fake):
 
 def test_the_storage_helper_goes_into_the_app(http):
     app = made(http)
-    written = http.post(f"/apps/{app['id']}/storage-helper", params={"owner": "u1", "language": "node"})
+    written = http.post(f"/apps/{app['id']}/storage-helper", params={"owner": "u1", "language": "python"})
+    assert written.json()["path"] == "backend/storage.py"
+    assert "S3_BUCKET" in (spawner.sources.source(app["id"]) / "backend" / "storage.py").read_text()
+    # Node's is TypeScript, as the starter's server is; JavaScript for a server from before that
+    node = http.post("/apps", json={"owner": "u1", "name": "Js", "starter": "node"}).json()
+    written = http.post(f"/apps/{node['id']}/storage-helper", params={"owner": "u1", "language": "node"})
+    assert written.json()["path"] == "backend/storage.ts"
+    assert "export async function put" in (spawner.sources.source(node["id"]) / "backend" / "storage.ts").read_text()
+    http.delete(f"/apps/{node['id']}/files/backend/tsconfig.json", params={"owner": "u1"})
+    http.put(f"/apps/{node['id']}/files/backend/server.js", params={"owner": "u1"}, json={"content": "require('./storage');\n"})
+    written = http.post(f"/apps/{node['id']}/storage-helper", params={"owner": "u1", "language": "node"})
     assert written.json()["path"] == "backend/storage.js"
-    assert "S3_BUCKET" in (spawner.sources.source(app["id"]) / "backend" / "storage.js").read_text()
+    assert "module.exports" in (spawner.sources.source(node["id"]) / "backend" / "storage.js").read_text()
     assert http.post(f"/apps/{app['id']}/storage-helper", params={"owner": "u2", "language": "node"}).status_code == 404
     assert http.post(f"/apps/{app['id']}/storage-helper", params={"owner": "u1", "language": "ruby"}).status_code == 400
 

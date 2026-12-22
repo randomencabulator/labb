@@ -6,7 +6,11 @@ import { ScheduleFields } from "../Tasks";
 import { StepIcon } from "../Icons";
 import { referencesFor } from "./graph";
 
-type Lists = { agents: Agent[]; models: Model[]; skills: Skill[]; actions: Action[] };
+type Lists = {
+  agents: Agent[]; models: Model[]; skills: Skill[]; actions: Action[];
+  // The Start step's Model inputs: a step's model can be the one the run is started with
+  modelInputs?: { name: string; label: string }[];
+};
 
 const KEY = /^[a-z][a-z0-9_]{0,39}$/;
 
@@ -137,8 +141,16 @@ function FieldEditor({ field, config, set, node, catalog, lists, refs }: {
       return (
         <select id={id} value={text} onChange={e => set(field.name, e.target.value || null)}>
           <option value="">Default</option>
+          {(lists.modelInputs ?? []).length > 0 && (
+            <optgroup label="Picked when it runs">
+              {lists.modelInputs!.map(i => (
+                <option key={i.name} value={`{{trigger.${i.name}}}`}>From input: {i.label}</option>
+              ))}
+            </optgroup>
+          )}
           {lists.models.map(m => <option key={m.spec} value={m.spec}>{m.name}</option>)}
-          {text && !lists.models.some(m => m.spec === text) && <option value={text}>{text}</option>}
+          {text && !lists.models.some(m => m.spec === text) && !(lists.modelInputs ?? []).some(i => `{{trigger.${i.name}}}` === text) &&
+            <option value={text}>{text}</option>}
         </select>
       );
     case "agent":
@@ -298,6 +310,11 @@ export function StepInspector({ node, definition, catalog, lists, problems, read
 }) {
   const spec = catalog.nodes[node.type];
   const refs = referencesFor(definition, node.id);
+  const trigger = definition.nodes.find(n => n.type === "trigger");
+  const modelInputs = ((trigger?.config.inputs as { name: string; label?: string; type?: string }[] | undefined) ?? [])
+    .filter(i => i.type === "model" && i.name)
+    .map(i => ({ name: i.name, label: i.label || i.name }));
+  const withInputs = { ...lists, modelInputs };
   const [keyDraft, setKeyDraft] = useState(node.key);
   const set = (name: string, value: unknown) => onChange({ ...node, config: { ...node.config, [name]: value } });
   const shown = (field: FieldSpec) =>
@@ -342,7 +359,7 @@ export function StepInspector({ node, definition, catalog, lists, problems, read
               {field.required && <span className="required"> *</span>}
             </span>
           )}
-          <FieldEditor field={field} config={node.config} set={set} node={node} catalog={catalog} lists={lists} refs={refs} />
+          <FieldEditor field={field} config={node.config} set={set} node={node} catalog={catalog} lists={withInputs} refs={refs} />
           {field.help && <span className="help">{field.help}</span>}
         </div>
       ))}

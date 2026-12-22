@@ -336,8 +336,9 @@ def test_a_backup_starts_from_its_snapshot(s3, store, tmp_path):
 # The starters' helpers (spawner/starters/*/backend/storage.*), which apps use with no packages added
 STARTERS = __import__("pathlib").Path(__file__).resolve().parents[2] / "spawner" / "starters"
 HELPER_SCRIPT = """
-const storage = require(process.argv[1]);
 (async () => {
+  const loaded = await import(require("node:url").pathToFileURL(process.argv[1]).href);
+  const storage = loaded.default ?? loaded;
   const first = await storage.put("notes/a b+é.txt", "one", "text/plain");
   await storage.put("notes/a b+é.txt", Buffer.from("two"));
   const out = { got: (await storage.get("notes/a b+é.txt")).toString(), files: await storage.files("notes/") };
@@ -382,11 +383,13 @@ def test_the_python_starters_helper(endpoint, monkeypatch):
         helper.get("nothing")
 
 
-def test_the_node_starters_helper(endpoint):
+@pytest.mark.parametrize("helper", ["node/backend/storage.ts", "_helpers/storage.js"])
+def test_the_node_starters_helper(endpoint, helper):
+    """storage.ts for the TypeScript starter, storage.js for a Node server still in JavaScript"""
     import json
     import shutil
     import subprocess
-    path = STARTERS / "node" / "backend" / "storage.js"
+    path = STARTERS / helper
     if not path.exists() or not shutil.which("node"):
         pytest.skip("no Node, or no spawner starters beside this checkout")
     env = {**__import__("os").environ, **helper_env(endpoint, make_bucket())}

@@ -6,13 +6,15 @@ import uuid
 from typing import Literal
 from urllib.parse import quote
 
+import httpx
+
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from fastapi.responses import StreamingResponse
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from starlette.background import BackgroundTask
 
-from labb import chats
-from labb.server import app_keys, app_tester, apps, notes
+from labb import chats, llm
+from labb.server import app_access, app_keys, app_tester, app_workflows, apps, github_apps, notes
 from labb.server.apps import checked, forward
 from labb.server.auth_routes import current_user
 
@@ -49,6 +51,11 @@ class Query(BaseModel):
 class LabbUse(BaseModel):
     # What the app may use of labb (app_keys.SCOPES); none: no key at all
     scopes: list[str]
+
+
+class LabbModel(BaseModel):
+    # The model the app's questions go to when they don't name one ("<provider>:<model>"); None: labb's default
+    model: str | None = None
 
 
 # A build can take minutes (pulling its base image, installing packages)
@@ -100,7 +107,7 @@ async def open_app(app_id: str, request: Request, user: dict = Depends(current_u
     # Stopped (by its owner, idle, or after a crash): opening it starts it again
     if app["status"] in ("exited", "created"):
         app = (await forward("POST", f"/apps/{app_id}/start", params={"owner": user["id"]})).json()
-    origin = apps.app_origin(request, app["port"])
+    origin = apps.app_origin(request, app["port"], app_id)
     ready = await apps.answers(app.get("upstream", ""))
     return {"url": f"{origin}/", "origin": origin, "ready": ready}
 
@@ -180,6 +187,10 @@ async def build_app(app_id: str, user: dict = Depends(current_user)):
     response = await forward("POST", f"/apps/{checked(app_id)}/build", params={"owner": user["id"]},
                              timeout=BUILD_TIMEOUT)
     built = response.json()
+    # Its workflows are checked against what the new build offers them
+    app_workflows.forget_contract(app_id)
+    # An app with a repository of its own may push each good build there
+    github_apps.after_build(app_id, user["id"], built)
     return {**built, "app": public(built["app"])}
 
 
@@ -209,6 +220,61 @@ async def list_versions(app_id: str, user: dict = Depends(current_user)):
     return (await forward("GET", f"/apps/{checked(app_id)}/versions", params={"owner": user["id"]})).json()
 
 
+# An upload may take a while on a slow line: the spawner waits for its last byte
+UPLOAD_SECONDS = 3600
+
+
+@router.put("/{app_id}/uploads/{name}")
+async def upload(app_id: str, name: str, request: Request, user: dict = Depends(current_user)):
+    """A file for the app's chat, kept in its /data/uploads/ (too big, or not text, for the model's context):
+    streamed to the spawner as it comes, never held here. The message then names it (an `upload` attachment)."""
+    path = f"/apps/{checked(app_id)}/uploads/{quote(name, safe='')}"
+    return (await forward("PUT", path, params={"owner": user["id"]}, content=request.stream(),
+                          timeout=httpx.Timeout(UPLOAD_SECONDS, connect=10))).json()
+
+
+@router.get("/{app_id}/uploads")
+async def list_uploads(app_id: str, user: dict = Depends(current_user)):
+    return (await forward("GET", f"/apps/{checked(app_id)}/uploads", params={"owner": user["id"]})).json()
+
+
+@router.delete("/{app_id}/uploads/{name}")
+async def delete_upload(app_id: str, name: str, user: dict = Depends(current_user)):
+    await forward("DELETE", f"/apps/{checked(app_id)}/uploads/{quote(name, safe='')}", params={"owner": user["id"]})
+    return Response(status_code=204)
+
+
+class SaveVersion(BaseModel):
+    message: str = Field(min_length=1, max_length=500)
+
+
+@router.post("/{app_id}/versions")
+async def save_version(app_id: str, body: SaveVersion, user: dict = Depends(current_user)):
+    """The files as they are now saved as a version (changes made by hand, say), with the person's message"""
+    return (await forward("POST", f"/apps/{checked(app_id)}/versions", params={"owner": user["id"]},
+                          json={"message": body.message})).json()
+
+
+@router.get("/{app_id}/versions/unpushed")
+async def unpushed_versions(app_id: str, user: dict = Depends(current_user)):
+    """What a push to GitHub takes: the versions since the last one pushed, oldest first"""
+    return (await forward("GET", f"/apps/{checked(app_id)}/versions/unpushed", params={"owner": user["id"]})).json()
+
+
+@router.get("/{app_id}/versions/unpushed/diff")
+async def unpushed_diff(app_id: str, user: dict = Depends(current_user)):
+    """What a push changes on GitHub, as one diff"""
+    return (await forward("GET", f"/apps/{checked(app_id)}/versions/unpushed/diff", params={"owner": user["id"]})).json()
+
+
+@router.post("/{app_id}/versions/{version}/go")
+async def go_to_version(app_id: str, version: str, user: dict = Depends(current_user)):
+    """The files as they were in that version, which becomes the current one (back or forward, like undo
+    and redo): the page goes live by itself, build to run the server"""
+    path = f"/apps/{checked(app_id)}/versions/{checked_version(version)}/go"
+    return (await forward("POST", path, params={"owner": user["id"]})).json()
+
+
 @router.get("/{app_id}/versions/unsaved/diff")
 async def unsaved_diff(app_id: str, user: dict = Depends(current_user)):
     return (await forward("GET", f"/apps/{checked(app_id)}/versions/unsaved/diff", params={"owner": user["id"]})).json()
@@ -227,10 +293,10 @@ async def restore_version(app_id: str, version: str, user: dict = Depends(curren
     return (await forward("POST", path, params={"owner": user["id"]})).json()
 
 
-def with_api_url(found: dict, request: Request) -> dict:
-    """Its API's address, as this page's host on its port"""
+def with_api_url(found: dict, request: Request, app_id: str) -> dict:
+    """Its API's address: as this page's host on its port, or at APP_PUBLIC_URL"""
     if found.get("api", {}).get("port"):
-        found["api"]["origin"] = apps.app_origin(request, found["api"]["port"])
+        found["api"]["origin"] = apps.app_origin(request, found["api"]["port"], app_id, api=True)
         found["api"]["url"] = found["api"]["origin"] + "/rest/"
     return found
 
@@ -238,20 +304,20 @@ def with_api_url(found: dict, request: Request) -> dict:
 @router.get("/{app_id}/database")
 async def get_database(app_id: str, request: Request, user: dict = Depends(current_user)):
     """Its database: whether it has one, its tables, migrations and size, and its API"""
-    return with_api_url((await forward("GET", f"/apps/{checked(app_id)}/database", params={"owner": user["id"]})).json(), request)
+    return with_api_url((await forward("GET", f"/apps/{checked(app_id)}/database", params={"owner": user["id"]})).json(), request, app_id)
 
 
 @router.post("/{app_id}/api")
 async def make_api(app_id: str, request: Request, user: dict = Depends(current_user)):
     """Its API: /rest/ its tables, as its migrations grant them to anon, at its port + 100"""
     found = (await forward("POST", f"/apps/{checked(app_id)}/api", params={"owner": user["id"]}, timeout=300)).json()
-    return with_api_url(found, request)
+    return with_api_url(found, request, app_id)
 
 
 @router.delete("/{app_id}/api")
 async def remove_api(app_id: str, request: Request, user: dict = Depends(current_user)):
     found = (await forward("DELETE", f"/apps/{checked(app_id)}/api", params={"owner": user["id"]}, timeout=120)).json()
-    return with_api_url(found, request)
+    return with_api_url(found, request, app_id)
 
 
 class ApiSettings(BaseModel):
@@ -263,7 +329,7 @@ async def change_api(app_id: str, body: ApiSettings, request: Request, user: dic
     """Whether new users may sign up on its API"""
     found = (await forward("PATCH", f"/apps/{checked(app_id)}/api", params={"owner": user["id"]}, json=body.model_dump(),
                            timeout=300)).json()
-    return with_api_url(found, request)
+    return with_api_url(found, request, app_id)
 
 
 def checked_user(user_id: str) -> str:
@@ -437,9 +503,13 @@ async def download_source(app_id: str, user: dict = Depends(current_user)):
                              headers={"Content-Disposition": f'attachment; filename="{name}.zip"'})
 
 
-def labb_state(app_id: str, user_id: str) -> dict:
+def labb_state(app_id: str, user: dict) -> dict:
+    user_id = user["id"]
     key = app_keys.current(app_id, user_id)
     return {
+        "model": app_keys.model_of(app_id),
+        "default_model": llm.default.spec,
+        "models": [{"spec": m["spec"], "name": m["name"]} for m in app_keys.models_for(user)],
         "scopes": key["scopes"] if key else [],
         "key": {k: key[k] for k in ("shown", "created_at", "last_used_at")} if key else None,
         "url": app_keys.LABB_URL,
@@ -462,7 +532,7 @@ async def give_key(app_id: str, user_id: str, scopes: list[str]):
 async def get_labb(app_id: str, user: dict = Depends(current_user)):
     """What the app may use of labb, and its key (only its start)"""
     await forward("GET", f"/apps/{checked(app_id)}", params={"owner": user["id"]})
-    return labb_state(app_id, user["id"])
+    return labb_state(app_id, user)
 
 
 @router.put("/{app_id}/labb")
@@ -479,7 +549,15 @@ async def put_labb(app_id: str, body: LabbUse, user: dict = Depends(current_user
         app_keys.set_scopes(app_id, user["id"], scopes)
     else:
         await give_key(app_id, user["id"], scopes)
-    return labb_state(app_id, user["id"])
+    return labb_state(app_id, user)
+
+
+@router.put("/{app_id}/labb/model")
+async def put_labb_model(app_id: str, body: LabbModel, user: dict = Depends(current_user)):
+    """The model the app's questions go to when they don't name one: one of the person's, or labb's default"""
+    await forward("GET", f"/apps/{checked(app_id)}", params={"owner": user["id"]})
+    app_keys.set_model(app_id, user, body.model)
+    return labb_state(app_id, user)
 
 
 @router.post("/{app_id}/labb/key")
@@ -490,7 +568,7 @@ async def new_labb_key(app_id: str, user: dict = Depends(current_user)):
     if not had:
         raise HTTPException(409, "This app has no key: turn on something it may use first")
     await give_key(app_id, user["id"], had["scopes"])
-    return labb_state(app_id, user["id"])
+    return labb_state(app_id, user)
 
 
 @router.post("/{app_id}/{action}")
@@ -507,9 +585,15 @@ async def app_logs(app_id: str, tail: int = 300, user: dict = Depends(current_us
 
 
 @router.delete("/{app_id}", status_code=204)
-async def remove_app(app_id: str, user: dict = Depends(current_user)):
+async def remove_app(app_id: str, workflows: Literal["keep", "delete"] = "keep", user: dict = Depends(current_user)):
+    """Remove the app; its workflows go with it (workflows=delete, which the page asks about), or stay
+    as plain workflows in Studio (keep, the default)"""
     await forward("DELETE", f"/apps/{checked(app_id)}", params={"owner": user["id"]})
+    app_workflows.app_deleted(user["id"], app_id, delete=workflows == "delete")
+    github_apps.forget_app(app_id)
     app_keys.revoke(app_id)
+    app_keys.forget_model(app_id)
+    app_access.app_deleted(app_id)
     notes.store.forget_app(app_id)
     app_tester.app_deleted(app_id)
     return Response(status_code=204)

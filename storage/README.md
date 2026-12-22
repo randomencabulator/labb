@@ -29,7 +29,7 @@ const s3 = new S3Client({ forcePathStyle: true });   // AWS_ENDPOINT_URL_S3, AWS
 | `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY` | Its key |
 | `AWS_REGION` | `us-east-1` (any region signs; it's only part of the signature) |
 
-The starters' `backend/storage.py` and `backend/storage.js` wrap this with no packages to add.
+The starters' `backend/storage.py` and `backend/storage.ts` wrap this with no packages to add.
 
 ## What it takes of S3
 

@@ -11,7 +11,7 @@ import time
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Annotated, Literal
-from urllib.parse import urlsplit
+from urllib.parse import quote, urlsplit
 from uuid import uuid4
 
 import uvicorn
@@ -44,7 +44,7 @@ from labb import skills
 from labb.server import agents
 from labb.server import agents_routes
 from labb.server import defaults, defaults_routes
-from labb.server import app_keys, app_tester, app_tools, apps_routes, artifact_tools, artifacts_routes
+from labb.server import app_access, app_keys, app_tester, app_tools, app_workflows, apps_routes, artifact_tools, artifacts_routes, github_apps
 from labb.server import auth_routes
 from labb.server import browser_routes, browser_sites
 from labb.server import connections
@@ -82,6 +82,10 @@ from labb.server import usage_routes
 from labb import usage
 from labb import tools as server_toolsets
 from labb.tools import ToolRules
+from labb.tools import app_workflows as app_workflows_toolset
+from labb.tools import app_database as app_database_toolset
+from labb.server import app_database_mcp
+from labb.server.studio import mcp_server as workflow_mcp
 from labb.tools import browser as browser_tool
 from labb.tools import delegate as delegate_tool
 from labb.tools import pcs as pcs_tool
@@ -123,6 +127,8 @@ def default_database_password() -> bool:
 
 # The largest request body: uploads come as base64 in JSON (a 20 MB document is about 27 MB)
 MAX_REQUEST_BYTES = int(os.getenv("MAX_REQUEST_MB", "50")) * 1_000_000
+# Except a file uploaded to an app: streamed to the spawner as it comes, which has its own limit (app_upload_mb)
+STREAMED_UPLOAD = re.compile(r"/apps/[0-9a-f]{12}/uploads/[^/]+")
 
 
 class BodyLimit:
@@ -134,6 +140,8 @@ class BodyLimit:
 
     async def __call__(self, scope, receive, send):
         if scope["type"] != "http":
+            return await self.app(scope, receive, send)
+        if scope["method"] == "PUT" and STREAMED_UPLOAD.fullmatch(scope["path"]):
             return await self.app(scope, receive, send)
         limit = MAX_REQUEST_BYTES
         length = dict(scope["headers"]).get(b"content-length", b"")
@@ -216,9 +224,13 @@ app.include_router(engines_routes.router)
 app.include_router(browser_routes.router)
 app.include_router(pcs_routes.router)
 app.include_router(notes_routes.router)
+app.include_router(app_workflows.page)
+app.include_router(github_apps.router)
+app.include_router(app_access.router)
 app.include_router(apps_routes.router)
 app.include_router(app_tester.router)
 app.include_router(app_keys.router)
+app.include_router(app_workflows.app_api)
 
 # The providers and default model the admins set (Settings → Models), and who may use which
 providers.apply()
@@ -287,6 +299,9 @@ documents.on_added.append(studio_triggers.document_added)
 delegate_tool.ask = studio_team.ask
 delegate_tool.act = studio_team.act
 pcs_tool.backend = pc_team.Backend()
+# The app chat's workflow tools, from the workflow MCP server (studio/mcp_server.py)
+server_toolsets.register(app_workflows_toolset, workflow_mcp.toolset_tools())
+server_toolsets.register(app_database_toolset, workflow_mcp.toolset_tools(app_database_mcp.server))
 server_toolsets.parallel_limit = lambda: limits.get("tool_parallel")
 # An engine's Python only ever runs in the sandbox here, and its action tools as whoever is chatting
 custom_tools.sandbox = studio_sandbox.run
@@ -297,8 +312,9 @@ IMAGE_TYPES = {"image/png", "image/jpeg", "image/gif", "image/webp"}
 
 class Attachment(BaseModel):
     name: str
-    kind: Literal["text", "image"]
-    # The file's text, or the image as base64
+    kind: Literal["text", "image", "upload"]
+    # The file's text, the image as base64, or (in an app's chat) the name of a file uploaded to the app
+    # (PUT /apps/{id}/uploads/{name}), which the message names without its contents
     data: str
     mime_type: str | None = None
 
@@ -369,6 +385,26 @@ def app_chat(request: ChatRequest, user: dict) -> dict | None:
     if app_of_thread(request.thread_id or "") != app_id:
         request.thread_id = APP_PREFIX + app_id
     return {"id": app_id, "name": found["name"]}
+
+
+def app_reply_emitter(app_id: str, user_id: str, thread_id: str, asked: str, emit):
+    """emit for an app's chat: a reply that ends as it should saves the app's files as a version (one
+    commit per reply that changed them) just before its `done`, so the page sees it with the reply"""
+    said = {"text": ""}
+
+    def emitting(event: dict):
+        kind = event.get("type")
+        if kind == "token":
+            said["text"] += event.get("content", "")
+        elif kind in ("tool_call", "retry"):
+            # What the model wrote before a tool call isn't its answer
+            said["text"] = ""
+        elif kind == "done":
+            title = next((c["title"] for c in chats.list_chats(user_id) if c["thread_id"] == thread_id), "")
+            app_tools.commit_reply(app_id, user_id, thread_id, asked, said["text"], title)
+        emit(event)
+
+    return emitting
 
 
 class StopRequest(BaseModel):
@@ -637,17 +673,11 @@ def models(user: dict = Depends(current_user)):
     or a chosen list, some for admins only), the default first, with their labels and whether
     each can see images (null if unknown). Models that can't be set up are left out."""
 
-    usable = []
-    for spec in providers.offered(user["role"]):
-        try:
-            usable.append(llm.load(spec).spec)
-        except ValueError:
-            pass
     return {
         "default": llm.default.spec,
         # Whether the message box has the Browser switch
         "browser": browser_tool.enabled(),
-        "models": [{"spec": spec, "name": providers.label_of(spec), "vision": llm.vision(spec), "tools": llm.tool_support(spec) is not False} for spec in usable],
+        "models": providers.usable(user["role"]),
     }
 
 
@@ -834,7 +864,29 @@ def turn_of(thread_id: str, replace_from: int | None) -> int:
     return len(user_turns(messages_from_dict(synced["messages"]))) if synced else 0
 
 
-def message_content(request: ChatRequest, user_id: str, on_pc: bool = False) -> str | list:
+def upload_notes(request: ChatRequest, the_app: dict | None, user_id: str) -> dict[str, str]:
+    """The files uploaded to the app for this message, each as what the model's told of it (where it is and how
+    it starts), asked of the spawner, which says whether it's there"""
+    notes = {}
+    for attachment in request.attachments:
+        if attachment.kind != "upload":
+            continue
+        if the_app is None:
+            raise HTTPException(400, f"{attachment.name}: only an app's chat takes uploaded files")
+        try:
+            found = app_tools.call("GET", f"/apps/{the_app['id']}/uploads/{quote(attachment.data, safe='')}", user_id,
+                                   params={"end_line": UPLOAD_PREVIEW_LINES}).json()
+        except ValueError as e:
+            raise HTTPException(400, f"{attachment.name}: {e}")
+        notes[attachment.name] = app_tools.upload_note(found)
+    return notes
+
+
+# How much of an uploaded text file the message shows
+UPLOAD_PREVIEW_LINES = 20
+
+
+def message_content(request: ChatRequest, user_id: str, on_pc: bool = False, uploaded: dict[str, str] | None = None) -> str | list:
     """The message with its attachments: text files are added to the text, and images
     make it a list of content blocks. A message that starts with /name uses that skill: its
     instructions go with it like an attached file. `on_pc`: a PC has its own skills, and
@@ -842,9 +894,13 @@ def message_content(request: ChatRequest, user_id: str, on_pc: bool = False) -> 
 
     if len(request.attachments) > (most := limits.get("attachments_per_message")):
         raise HTTPException(400, f"At most {most} attachments")
-    files = {}
+    files = dict(uploaded or {})
     images = []
     for attachment in request.attachments:
+        if attachment.kind == "upload":
+            if attachment.name not in files:
+                raise HTTPException(400, f"{attachment.name}: only an app's chat takes uploaded files")
+            continue
         if attachment.kind == "text":
             if len(attachment.data) > (most := limits.get("attachment_text_chars")):
                 raise HTTPException(400, f"{attachment.name} is over {most:,} characters")
@@ -1124,7 +1180,8 @@ async def chat(request: ChatRequest, http: Request, user: dict = Depends(current
             raise HTTPException(400, "replace_from needs a thread_id")
         if reason := can_take_back(request.thread_id, request.replace_from):
             raise HTTPException(409, f"Can't replace that message: {reason}")
-    content = message_content(request, user["id"])
+    uploaded = await asyncio.to_thread(upload_notes, request, the_app, user["id"])
+    content = message_content(request, user["id"], uploaded=uploaded)
 
     thread_id = request.thread_id or (TRY_PREFIX if trying else "") + str(uuid4())
     if trying:
@@ -1135,6 +1192,9 @@ async def chat(request: ChatRequest, http: Request, user: dict = Depends(current
     reply = live.start(thread_id, user["id"], {**user_event(HumanMessage(content=content)), "turn": turn})
     stop_requested = runs[thread_id] = threading.Event()
     emit = reply.emit
+
+    if the_app:
+        emit = app_reply_emitter(the_app["id"], user["id"], thread_id, request.message, emit)
 
     configurable["approve"] = chat_approver(user["id"], emit, stop_requested)
 

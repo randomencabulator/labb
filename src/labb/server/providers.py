@@ -27,7 +27,7 @@ from labb.server.studio import secrets
 from labb.server.studio.store import now
 
 NAME = re.compile(r"^[a-z][a-z0-9_-]{1,31}$")
-BUILT_IN = ("ollama", llm.CLOUD, "openai", "anthropic")
+BUILT_IN = ("ollama", llm.CLOUD, "openai", "anthropic", llm.CLAUDE_CODE_NAME)
 # Off until an admin turns them on
 OFF_AT_FIRST = (llm.CLOUD, "openai", "anthropic")
 ENV_URLS = {"ollama": "OLLAMA_HOST", llm.CLOUD: "OLLAMA_CLOUD_URL", "openai": "OPENAI_BASE_URL"}
@@ -110,7 +110,7 @@ def effective() -> dict[str, llm.Provider]:
     env = llm.env_providers()
     found = {name: dataclasses.replace(p, enabled=on_at_first(name)) if name in BUILT_IN else p for name, p in env.items()}
     for name, row in _rows().items():
-        if name in BUILT_IN:
+        if name in BUILT_IN and name in env:
             base = env[name]
             found[name] = llm.Provider(name, base.kind, row["base_url"] or base.base_url,
                                        _decrypt(row["api_key"]) or base.api_key, row["enabled"])
@@ -144,7 +144,7 @@ def listing() -> list[dict]:
             "key_set": bool(provider.api_key),
             "key_from": (_from(name, bool(row.get("api_key")), ENV_KEYS.get(name)) if built_in else "saved")
             if provider.api_key else None,
-            "needs_key": provider.kind in ("openai", "anthropic"),
+            "needs_key": provider.kind in ("openai", "anthropic") and not llm.uses_claude_plan(provider),
             "takes_key": provider.kind != "ollama" or name == llm.CLOUD,
             # Strict tool calls: null when it follows the default (`strict_default`)
             "can_be_strict": provider.kind in llm.STRICT_KINDS,
@@ -354,3 +354,17 @@ def offered(role: str) -> list[str]:
         specs += [c["spec"] for c in settings["chosen"]]
     specs = [llm.default.spec, *specs]
     return [s for s in dict.fromkeys(specs) if allowed(s, role)]
+
+
+def usable(role: str) -> list[dict]:
+    """The models this person can pick, as the pickers list them: those offered that can be set up
+    now (a provider turned off can't), the default first"""
+    found = []
+    for spec in offered(role):
+        try:
+            spec = llm.load(spec).spec
+        except ValueError:
+            continue
+        found.append({"spec": spec, "name": label_of(spec), "vision": llm.vision(spec),
+                      "tools": llm.tool_support(spec) is not False})
+    return found

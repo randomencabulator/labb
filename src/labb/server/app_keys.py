@@ -10,7 +10,7 @@ owner, and counts in their usage as the source "app". The key goes when the app 
 everything is turned off, or when a new one is made; a key's owner disabled stops it too.
 
 The key is the app's server's: an app that sent it to browsers would hand it to anyone who opens
-the app. The starters' helpers (labb.py, labb.js) are for its server side.
+the app. The starters' helpers (labb.py, labb.ts) are for its server side.
 """
 
 import json
@@ -40,6 +40,8 @@ SCOPES = {
     "documents": "Search your documents (POST /app-api/documents/search)",
     "memories": "Read your memories (GET /app-api/memories, POST /app-api/memories/recall)",
     "remember": "Save memories (POST /app-api/memories)",
+    "workflows": "Run its workflows and read their runs (GET /app-api/workflows, POST /app-api/workflows/{id}/runs, "
+                 "GET /app-api/runs/{id})",
 }
 # labb's address as the apps see it, on their network
 LABB_URL = os.getenv("APPS_LABB_URL", "http://labb-web:8000").rstrip("/")
@@ -54,6 +56,8 @@ with lock, conn:
         "shown TEXT NOT NULL, scopes TEXT NOT NULL, created_at TEXT NOT NULL, last_used_at TEXT, revoked_at TEXT)"
     )
     conn.execute("CREATE INDEX IF NOT EXISTS app_keys_by_app ON app_keys (app_id)")
+    # The model an app's questions go to when they don't name one, picked on its page (none: labb's default)
+    conn.execute("CREATE TABLE IF NOT EXISTS app_models (app_id TEXT PRIMARY KEY, user_id TEXT NOT NULL, model TEXT NOT NULL)")
 
 
 def _info(row) -> dict:
@@ -97,6 +101,36 @@ def set_scopes(app_id: str, user_id: str, scopes: list[str]):
     with lock, conn:
         conn.execute("UPDATE app_keys SET scopes = ? WHERE app_id = ? AND user_id = ? AND revoked_at IS NULL",
                      (json.dumps(scopes), app_id, user_id))
+
+
+def model_of(app_id: str) -> str | None:
+    """The model the app's owner picked for it, if any"""
+    with lock:
+        row = conn.execute("SELECT model FROM app_models WHERE app_id = ?", (app_id,)).fetchone()
+    return row[0] if row else None
+
+
+def models_for(user: dict) -> list[dict]:
+    """The models an app of this person's may ask: the ones their chats can pick"""
+    return [{"spec": m["spec"], "name": m["name"], "vision": m["vision"]} for m in providers.usable(user["role"])]
+
+
+def set_model(app_id: str, user: dict, model: str | None):
+    """Pick the model the app's questions go to (None: labb's default); only one its owner can pick"""
+    if model:
+        if model not in {m["spec"] for m in models_for(user)}:
+            raise HTTPException(400, f"{model} isn't one of the models you can use here")
+        with lock, conn:
+            conn.execute("INSERT INTO app_models (app_id, user_id, model) VALUES (?, ?, ?) "
+                         "ON CONFLICT (app_id) DO UPDATE SET user_id = excluded.user_id, model = excluded.model",
+                         (app_id, user["id"], model))
+    else:
+        forget_model(app_id)
+
+
+def forget_model(app_id: str):
+    with lock, conn:
+        conn.execute("DELETE FROM app_models WHERE app_id = ?", (app_id,))
 
 
 def revoke(app_id: str) -> bool:
@@ -146,7 +180,8 @@ def scope(name: str):
 
 class Ask(BaseModel):
     message: str = Field(min_length=1, max_length=100_000)
-    # "<provider>:<model>"; the server's default (or the agent's) if not given
+    # "<provider>:<model>", one of GET /app-api/models; if not given, the agent's, else the one picked
+    # for the app on its page, else the server's default
     model: str | None = None
     # Go on with an earlier conversation: its `conversation` from an answer
     conversation: str | None = None
@@ -171,18 +206,15 @@ def ask(caller: dict, body: Ask, agent: dict | None = None) -> dict:
     configurable = {"user_id": user["id"], "task": {"id": caller["app_id"], "name": "app"}}
     if agent:
         configurable["agent"] = agents.for_run(agent)
-        if agent["model"]:
-            configurable["model"] = agent["model"]
     else:
         configurable["tools"] = ToolRules.of(allow=())
-    if body.model:
+    if spec := body.model or (agent or {}).get("model") or model_of(caller["app_id"]):
         try:
-            configurable["model"] = llm.load(body.model).spec
+            configurable["model"] = llm.load(spec).spec
         except ValueError as e:
-            raise HTTPException(400, str(e))
-    if spec := configurable.get("model"):
-        if reason := providers.why_not(spec, user["role"]):
-            raise HTTPException(403, reason)
+            raise HTTPException(400, f"{e} (GET /app-api/models lists the ones this app can use)")
+        if reason := providers.why_not(configurable["model"], user["role"]):
+            raise HTTPException(403, f"{reason} (GET /app-api/models lists the ones this app can use)")
     events, stop = [], threading.Event()
     timer = threading.Timer(ASK_SECONDS, stop.set)
     timer.daemon = True
@@ -205,7 +237,17 @@ def ask(caller: dict, body: Ask, agent: dict | None = None) -> dict:
 @router.get("/me")
 def me(caller: dict = Depends(app_caller)):
     """Which app this is, and what it was given"""
-    return {"app_id": caller["app_id"], "scopes": caller["scopes"]}
+    return {"app_id": caller["app_id"], "scopes": caller["scopes"], "model": model_of(caller["app_id"]) or llm.default.spec}
+
+
+@router.get("/models")
+def list_models(caller: dict = Depends(app_caller)):
+    """The models the app may ask (its owner's, as their chats list them), and the one its questions go to
+    when they don't name one: picked for it on its page, else labb's default"""
+    if not {"ask", "agents"} & set(caller["scopes"]):
+        raise HTTPException(403, f"This app wasn't given that: turn on \"{SCOPES['ask']}\" on its page")
+    picked = model_of(caller["app_id"])
+    return {"model": picked or llm.default.spec, "picked": picked is not None, "models": models_for(caller["user"])}
 
 
 @router.post("/ask")
