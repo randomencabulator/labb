@@ -5,10 +5,10 @@ import html
 from urllib.parse import quote
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
-from fastapi.responses import HTMLResponse, RedirectResponse
+from fastapi.responses import RedirectResponse
 from pydantic import BaseModel
 
-from labb.server import connections
+from labb.server import connections, plain_page
 from labb.server.auth_routes import admin_user, authenticate, base_url, current_user
 
 router = APIRouter()
@@ -51,11 +51,9 @@ def callback(app: str, request: Request, code: str | None = None, state: str | N
     if user is None:
         # A browser that isn't logged in here: most likely the address was opened on another
         # machine than the one it's for, so say how to finish by pasting it
-        page = (f"<!doctype html><meta charset=utf-8><meta name=viewport content='width=device-width'><title>labb</title>"
-                f"<body style='font:16px system-ui;max-width:40em;margin:3em auto;padding:0 16px'>"
-                f"<h1>Almost connected</h1><p>Copy this page's address from the address bar and paste it into labb, "
-                f"in Settings → Integrations.</p><p><code style='word-break:break-all'>{html.escape(str(request.url))}</code></p>")
-        return HTMLResponse(page)
+        return plain_page.page("Almost connected", "<p>Copy this page's address from the address bar and paste it into "
+                               "labb, in Settings → Integrations.</p><p><code style='word-break:break-all'>"
+                               f"{html.escape(str(request.url))}</code></p>")
     try:
         connections.finish(user["id"], app, code, state, error)
     except connections.SetupError as e:

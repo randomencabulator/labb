@@ -4,7 +4,7 @@ what apps' users uploaded."""
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.concurrency import run_in_threadpool
-from pydantic import BaseModel, Field
+from pydantic import Field
 
 from labb.server import apps
 from labb.server.auth_routes import admin_user
@@ -14,22 +14,21 @@ from labb.server.storage_admin import (StorageAdminError, bucket, bucket_path, c
 router = APIRouter(prefix="/admin/storage", dependencies=[Depends(admin_user)])
 
 
-class NewBucket(BaseModel):
+class NewBucket(apps.KeepHistory):
     name: str = Field(min_length=3, max_length=63)
     max_mb: int | None = Field(default=None, ge=1, le=10_000_000)
-    keep_versions: int | None = Field(default=None, ge=0, le=10_000)
-    keep_days: int | None = Field(default=None, ge=0, le=36_500)
 
 
-class BucketChange(BaseModel):
+class BucketChange(apps.KeepHistory):
+    # 0: back to the server's size (app_storage_mb)
     max_mb: int | None = Field(default=None, ge=0, le=10_000_000)
-    keep_versions: int | None = Field(default=None, ge=0, le=10_000)
-    keep_days: int | None = Field(default=None, ge=0, le=36_500)
 
 
-class FileRestore(BaseModel):
-    key: str = Field(min_length=1, max_length=1024)
-    version: str = Field(min_length=1, max_length=100)
+def _path(name: str) -> str:
+    try:
+        return bucket_path(name)
+    except StorageAdminError as e:
+        raise HTTPException(e.status, str(e))
 
 
 async def _answer(work, *args):
@@ -87,23 +86,13 @@ async def file_history(name: str, key: str):
 @router.get("/buckets/{name}/download")
 async def download(name: str, key: str, version: str | None = None):
     """A version of a file, always as a download"""
-    try:
-        path = bucket_path(name)
-    except StorageAdminError as e:
-        raise HTTPException(e.status, str(e))
-    response = await apps.download(f"{path}/file", key=key, **({"version": version} if version else {}))
+    response = await apps.download(f"{_path(name)}/file", key=key, **({"version": version} if version else {}))
     return apps.safe_download(response, key)
 
 
 @router.put("/buckets/{name}/file")
 async def upload(name: str, key: str, request: Request):
-    if not key or len(key.encode()) > 1024:
-        raise HTTPException(400, "A file's key is 1 to 1024 bytes")
-    try:
-        path = bucket_path(name)
-    except StorageAdminError as e:
-        raise HTTPException(e.status, str(e))
-    return (await apps.upload(f"{path}/file", request.stream(), request.headers.get("content-type"), key=key)).json()
+    return await apps.upload(f"{_path(name)}/file", request, key=apps.checked_key(key))
 
 
 @router.delete("/buckets/{name}/file")
@@ -112,5 +101,5 @@ async def remove_file(name: str, key: str, version: str | None = None):
 
 
 @router.post("/buckets/{name}/restore")
-async def restore_file(name: str, body: FileRestore):
+async def restore_file(name: str, body: apps.FileVersion):
     return await _answer(restore, name, body.key, body.version)

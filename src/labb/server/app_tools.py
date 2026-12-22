@@ -70,21 +70,11 @@ def _who(config) -> tuple[str, str]:
 
 def call(method: str, path: str, user_id: str, timeout: float = 60, **kwargs) -> httpx.Response:
     """The spawner, as `user_id`; what it refuses as ValueError, said for the model"""
-    if not apps.SPAWNER_URL:
-        raise ValueError("this server can't run apps (SPAWNER_URL isn't set)")
-    headers = {"Authorization": f"Bearer {key}"} if (key := apps.token()) else {}
     params = {"owner": user_id, **kwargs.pop("params", {})}
     try:
-        response = httpx.request(method, f"{apps.SPAWNER_URL}{path}", params=params, headers=headers, timeout=timeout, **kwargs)
-    except httpx.HTTPError as e:
-        raise ValueError(f"couldn't reach the spawner: {e}")
-    if response.status_code >= 400:
-        try:
-            detail = response.json().get("detail", response.text)
-        except ValueError:
-            detail = response.text
-        raise ValueError(str(detail)[:1000])
-    return response
+        return apps.call(method, path, timeout=timeout, params=params, **kwargs)
+    except apps.SpawnerError as e:
+        raise ValueError(e.detail)
 
 
 def owned(app_id: str, user_id: str) -> dict | None:

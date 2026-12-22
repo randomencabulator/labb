@@ -14,7 +14,7 @@ from pydantic import BaseModel
 
 from labb.runner import ReplyStats
 from labb.server import auth, pcs
-from labb.server.auth_routes import bearer_key, current_user
+from labb.server.auth_routes import bearer_key, current_user, person
 
 router = APIRouter(prefix="/pcs")
 
@@ -26,13 +26,6 @@ def pc_user(request: Request, user: dict = Depends(current_user)) -> dict:
     """A PC, with its API key"""
     if not bearer_key(request):
         raise HTTPException(403, "Only labb connect, with a PC's API key, does this")
-    return user
-
-
-def person(request: Request, user: dict = Depends(current_user)) -> dict:
-    """Someone in the web page, with their session"""
-    if bearer_key(request):
-        raise HTTPException(403, "An API key can't do this: it takes logging in to the web page")
     return user
 
 

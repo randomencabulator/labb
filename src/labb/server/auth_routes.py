@@ -90,6 +90,13 @@ def current_user(request: Request) -> dict:
     return user
 
 
+def person(request: Request, user: dict = Depends(current_user)) -> dict:
+    """Someone in the web page, with their session: what a key mustn't do (PCs' runs, approving sign-ins)"""
+    if bearer_key(request):
+        raise HTTPException(403, "An API key can't do this: it takes logging in to the web page")
+    return user
+
+
 def admin_user(user: dict = Depends(current_user)) -> dict:
     if user["role"] != "admin":
         raise HTTPException(403, "Only admins can do that")

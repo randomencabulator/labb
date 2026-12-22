@@ -1623,6 +1623,14 @@ def with_storage(app_id: str, owner: str) -> str:
     return held["bucket"]
 
 
+async def stored_upload(bucket: str, key: str, request: Request) -> dict:
+    """A file sent as the body, as the key's newest version in the bucket, sent on as it comes"""
+    try:
+        return await storage.upload(bucket, key, request.headers.get("content-type"), request.stream())
+    except storage.StorageError as e:
+        raise HTTPException(e.status, e.message)
+
+
 def stored_file(bucket: str, key: str, version: str | None) -> StreamingResponse:
     """A version of a file in the bucket, streamed on as labb-storage sends it"""
     response = storage.errors(lambda: storage.download(bucket, key, version))
@@ -1697,11 +1705,7 @@ def storage_download(app_id: str, owner: str, key: str, version: str | None = No
 @app.put("/apps/{app_id}/storage/file", dependencies=[Depends(authorized)])
 async def storage_upload(app_id: str, owner: str, key: str, request: Request):
     """A file sent as the body, as the key's newest version (sent on to the storage as it comes)"""
-    bucket = await run_in_threadpool(with_storage, app_id, owner)
-    try:
-        return await storage.upload(bucket, key, request.headers.get("content-type"), request.stream())
-    except storage.StorageError as e:
-        raise HTTPException(e.status, e.message)
+    return await stored_upload(await run_in_threadpool(with_storage, app_id, owner), key, request)
 
 
 @app.delete("/apps/{app_id}/storage/file", dependencies=[Depends(authorized)])
@@ -1723,18 +1727,14 @@ def storage_restore(app_id: str, owner: str, body: StorageRestore):
 # (`app-<id>`: its key is the app's, so a new one restarts the app), a scratch copy's (goes with the
 # copy), or one an admin made (any other name: its key is given once, when it's made or replaced).
 
-class NewBucket(BaseModel):
+class NewBucket(StorageSettings):
     name: str = Field(min_length=3, max_length=63)
     max_mb: int | None = Field(default=None, ge=1, le=10_000_000)
-    keep_versions: int | None = Field(default=None, ge=0, le=10_000)
-    keep_days: int | None = Field(default=None, ge=0, le=36_500)
 
 
-class BucketChange(BaseModel):
+class BucketChange(StorageSettings):
     # 0: back to the server's size (app_storage_mb)
     max_mb: int | None = Field(default=None, ge=0, le=10_000_000)
-    keep_versions: int | None = Field(default=None, ge=0, le=10_000)
-    keep_days: int | None = Field(default=None, ge=0, le=36_500)
 
 
 def bucket_app(name: str):
@@ -1878,11 +1878,7 @@ def bucket_download(name: str, key: str, version: str | None = None):
 
 @app.put("/storage/buckets/{name}/file", dependencies=[Depends(authorized)])
 async def bucket_upload(name: str, key: str, request: Request):
-    await run_in_threadpool(admin_bucket, name)
-    try:
-        return await storage.upload(name, key, request.headers.get("content-type"), request.stream())
-    except storage.StorageError as e:
-        raise HTTPException(e.status, e.message)
+    return await stored_upload(await run_in_threadpool(admin_bucket, name), key, request)
 
 
 @app.delete("/storage/buckets/{name}/file", dependencies=[Depends(authorized)])

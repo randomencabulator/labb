@@ -362,13 +362,18 @@ async def follow(answer: Answer, thread_id: str | None, seconds: int) -> str:
     return json.dumps(found, ensure_ascii=False)
 
 
+async def refused(answer: Answer) -> tuple[str, bool]:
+    """A route's refusal, as a failed tool's result"""
+    raw = b"".join([piece async for piece in answer.pieces(time.monotonic() + 10)])
+    await answer.close()
+    return f"{answer.status}\n{shown(raw, answer.headers.get('content-type', ''), False)}", True
+
+
 async def chat(context: dict, args: dict) -> tuple[str, bool]:
     body = {"message": args["message"], **{key: args[key] for key in ("thread_id", "agent_id", "app_id", "model") if args.get(key)}}
     answer = await inside(context["app"], context["user"], "POST", "/chat", body=body)
     if answer.status >= 400:
-        raw = b"".join([piece async for piece in answer.pieces(time.monotonic() + 10)])
-        await answer.close()
-        return f"{answer.status}\n{shown(raw, answer.headers.get('content-type', ''), False)}", True
+        return await refused(answer)
     return await follow(answer, args.get("thread_id"), args.get("wait_seconds") or CHAT_SECONDS), False
 
 
@@ -381,9 +386,7 @@ async def wait(context: dict, args: dict) -> tuple[str, bool]:
                            "next": "Nothing is being written there now: read the chat with labb_get /history "
                                    "(query thread_id)."}), False
     if answer.status >= 400:
-        raw = b"".join([piece async for piece in answer.pieces(time.monotonic() + 10)])
-        await answer.close()
-        return f"{answer.status}\n{shown(raw, answer.headers.get('content-type', ''), False)}", True
+        return await refused(answer)
     return await follow(answer, thread_id, args.get("wait_seconds") or CHAT_SECONDS), False
 
 

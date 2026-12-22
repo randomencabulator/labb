@@ -9,6 +9,7 @@ from labb.server import auth
 from labb.server.storage_admin import (StorageAdminError, change, delete_file, enabled, files, history, make, new_key, overview,
                                        remove, restore)
 from labb.tools import storage_admin as toolset
+from labb.tools.files import human_size
 
 MB = 1024 * 1024
 
@@ -19,12 +20,7 @@ def _megabytes(size: int | None) -> float | None:
 
 def _shown(size: int | None) -> str | None:
     """A size as people read it, so a few KB isn't 0.0 MB"""
-    if size is None:
-        return None
-    for unit, step in (("GB", 1024 * MB), ("MB", MB), ("KB", 1024)):
-        if size >= step:
-            return f"{size / step:.1f} {unit}".replace(".0 ", " ")
-    return f"{size} bytes"
+    return None if size is None else human_size(size)
 
 
 def _listing(found: dict) -> dict:

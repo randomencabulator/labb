@@ -8,7 +8,7 @@ from urllib.parse import quote
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from fastapi.responses import StreamingResponse
-from pydantic import BaseModel, Field
+from pydantic import BaseModel
 from starlette.background import BackgroundTask
 
 from labb import chats
@@ -335,16 +335,6 @@ async def download_database(app_id: str, user: dict = Depends(current_user)):
                              headers={"Content-Disposition": f'attachment; filename="{name}-database.sql"'})
 
 
-class StorageSettings(BaseModel):
-    keep_versions: int | None = Field(default=None, ge=0, le=10_000)
-    keep_days: int | None = Field(default=None, ge=0, le=36_500)
-
-
-class StorageRestore(BaseModel):
-    key: str = Field(min_length=1, max_length=1024)
-    version: str = Field(min_length=1, max_length=100)
-
-
 @router.get("/{app_id}/storage")
 async def get_storage(app_id: str, user: dict = Depends(current_user)):
     """Its storage: whether it has it, how full it is (with its history) and how much history it keeps"""
@@ -359,7 +349,7 @@ async def make_storage(app_id: str, user: dict = Depends(current_user)):
 
 
 @router.patch("/{app_id}/storage")
-async def change_storage(app_id: str, body: StorageSettings, user: dict = Depends(current_user)):
+async def change_storage(app_id: str, body: apps.KeepHistory, user: dict = Depends(current_user)):
     return (await forward("PATCH", f"/apps/{checked(app_id)}/storage", params={"owner": user["id"]},
                           json=body.model_dump())).json()
 
@@ -395,11 +385,7 @@ async def storage_download(app_id: str, key: str, version: str | None = None, us
 @router.put("/{app_id}/storage/file")
 async def storage_upload(app_id: str, key: str, request: Request, user: dict = Depends(current_user)):
     """A file, sent as the body, as the key's newest version"""
-    if not key or len(key.encode()) > 1024:
-        raise HTTPException(400, "A file's key is 1 to 1024 bytes")
-    response = await apps.upload(f"/apps/{checked(app_id)}/storage/file", request.stream(), request.headers.get("content-type"),
-                                 owner=user["id"], key=key)
-    return response.json()
+    return await apps.upload(f"/apps/{checked(app_id)}/storage/file", request, owner=user["id"], key=apps.checked_key(key))
 
 
 @router.delete("/{app_id}/storage/file")
@@ -410,7 +396,7 @@ async def storage_delete(app_id: str, key: str, version: str | None = None, user
 
 
 @router.post("/{app_id}/storage/restore")
-async def storage_restore(app_id: str, body: StorageRestore, user: dict = Depends(current_user)):
+async def storage_restore(app_id: str, body: apps.FileVersion, user: dict = Depends(current_user)):
     """A version back as the file's newest; the ones after it stay in its history"""
     return (await forward("POST", f"/apps/{checked(app_id)}/storage/restore", params={"owner": user["id"]},
                           json=body.model_dump())).json()

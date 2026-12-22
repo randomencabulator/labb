@@ -8,18 +8,12 @@ Who uses it: Settings → Storage (storage_admin_routes.py), and the `storage_ad
 chats and the MCP server `/mcp/storage` (storage_tools.py, storage_mcp.py). Each checks the user is an
 admin; this module doesn't."""
 
-import httpx
-
 from labb.server import apps, auth
 
-# The spawner, waited for
-client = httpx.Client(timeout=httpx.Timeout(180, connect=10))
-
-
-class StorageAdminError(ValueError):
-    def __init__(self, status: int, message: str):
-        super().__init__(message)
-        self.status = status
+# What the spawner refused, or a name that can't be a bucket's
+StorageAdminError = apps.SpawnerError
+# Some calls make or drop a bucket and start an app again
+TIMEOUT = 180
 
 
 def enabled() -> bool:
@@ -39,20 +33,7 @@ def valid_name(name: str) -> bool:
 
 def call(method: str, path: str, **kwargs) -> dict:
     """The spawner's answer; what it refuses as StorageAdminError"""
-    if not apps.SPAWNER_URL:
-        raise StorageAdminError(503, "This server has no spawner, so no storage for apps")
-    headers = {"Authorization": f"Bearer {key}"} if (key := apps.token()) else {}
-    try:
-        response = client.request(method, f"{apps.SPAWNER_URL}{path}", headers=headers, **kwargs)
-    except httpx.HTTPError as e:
-        raise StorageAdminError(502, f"Couldn't reach the spawner: {e}")
-    if response.status_code >= 400:
-        try:
-            detail = response.json().get("detail", response.text)
-        except ValueError:
-            detail = response.text
-        raise StorageAdminError(502 if response.status_code == 401 else response.status_code, str(detail)[:1000])
-    return response.json()
+    return apps.call(method, path, timeout=TIMEOUT, **kwargs).json()
 
 
 def _owners(found: dict) -> dict:

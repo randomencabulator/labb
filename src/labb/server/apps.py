@@ -17,6 +17,7 @@ from urllib.parse import quote
 import httpx
 from fastapi import HTTPException, Request
 from fastapi.responses import StreamingResponse
+from pydantic import BaseModel, Field
 from starlette.background import BackgroundTask
 
 SPAWNER_URL = os.getenv("SPAWNER_URL", "").rstrip("/")
@@ -42,32 +43,65 @@ def token() -> str:
         return ""
 
 
-async def forward(method: str, path: str, **kwargs) -> httpx.Response:
-    """A call to the spawner; its refusals as HTTPExceptions, said for the user"""
+NO_SPAWNER = "This server can't start apps (SPAWNER_URL isn't set); docker compose runs the spawner"
+
+
+class SpawnerError(Exception):
+    """What the spawner refused (or that it couldn't be reached): the status to answer with, and why"""
+
+    def __init__(self, status: int, detail: str):
+        super().__init__(detail)
+        self.status, self.detail = status, detail
+
+
+def spawner_headers(extra: dict | None = None) -> dict:
+    return {**({"Authorization": f"Bearer {key}"} if (key := token()) else {}), **(extra or {})}
+
+
+def refusal(response: httpx.Response) -> SpawnerError:
+    """A refusal of the spawner's, said for the user (read the body first, if it was streamed)"""
+    try:
+        detail = response.json().get("detail", response.text)
+    except (ValueError, AttributeError):
+        detail = response.text
+    # Its 401 is the server's token, not the user's: not something they can sign in again for
+    return SpawnerError(502 if response.status_code == 401 else response.status_code, str(detail)[:1000])
+
+
+def call(method: str, path: str, timeout: float = 60, headers: dict | None = None, **kwargs) -> httpx.Response:
+    """A call to the spawner from a thread (the agent's tools, the routes' threadpool); SpawnerError if refused"""
+    if not SPAWNER_URL:
+        raise SpawnerError(503, NO_SPAWNER)
+    try:
+        response = httpx.request(method, f"{SPAWNER_URL}{path}", headers=spawner_headers(headers), timeout=timeout, **kwargs)
+    except httpx.HTTPError as e:
+        raise SpawnerError(502, f"Couldn't reach the spawner: {e}")
+    if response.status_code >= 400:
+        raise refusal(response)
+    return response
+
+
+async def forward(method: str, path: str, headers: dict | None = None, **kwargs) -> httpx.Response:
+    """A call to the spawner; its refusals as HTTPExceptions, said for the user. A request's body is sent on as it
+    comes with `content=request.stream()`"""
 
     if not SPAWNER_URL:
-        raise HTTPException(503, "This server can't start apps (SPAWNER_URL isn't set); docker compose runs the spawner")
-    headers = {"Authorization": f"Bearer {key}"} if (key := token()) else {}
+        raise HTTPException(503, NO_SPAWNER)
     try:
-        response = await client.request(method, f"{SPAWNER_URL}{path}", headers=headers, **kwargs)
+        response = await client.request(method, f"{SPAWNER_URL}{path}", headers=spawner_headers(headers), **kwargs)
     except httpx.HTTPError as e:
         raise HTTPException(502, f"Couldn't reach the spawner: {e}")
     if response.status_code >= 400:
-        try:
-            detail = response.json().get("detail", response.text)
-        except ValueError:
-            detail = response.text
-        # Its 401 is the server's token, not the user's: not something they can sign in again for
-        raise HTTPException(502 if response.status_code == 401 else response.status_code, str(detail)[:500])
+        found = refusal(response)
+        raise HTTPException(found.status, found.detail[:500])
     return response
 
 
 async def download(path: str, **params):
     """A streamed answer of the spawner's (an app's data, as a tar), with what closes it when it's sent"""
     if not SPAWNER_URL:
-        raise HTTPException(503, "This server can't start apps (SPAWNER_URL isn't set)")
-    headers = {"Authorization": f"Bearer {key}"} if (key := token()) else {}
-    request = client.build_request("GET", f"{SPAWNER_URL}{path}", params=params, headers=headers)
+        raise HTTPException(503, NO_SPAWNER)
+    request = client.build_request("GET", f"{SPAWNER_URL}{path}", params=params, headers=spawner_headers())
     try:
         response = await client.send(request, stream=True)
     except httpx.HTTPError as e:
@@ -75,11 +109,8 @@ async def download(path: str, **params):
     if response.status_code >= 400:
         await response.aread()
         await response.aclose()
-        try:
-            detail = response.json().get("detail", response.text)
-        except ValueError:
-            detail = response.text
-        raise HTTPException(502 if response.status_code == 401 else response.status_code, str(detail)[:500])
+        found = refusal(response)
+        raise HTTPException(found.status, found.detail[:500])
     return response
 
 
@@ -101,25 +132,33 @@ def safe_download(response, key: str) -> StreamingResponse:
                              headers=headers, background=BackgroundTask(response.aclose))
 
 
-async def upload(path: str, body, content_type: str | None, **params) -> httpx.Response:
-    """A request body (an upload) sent on to the spawner as it comes"""
-    if not SPAWNER_URL:
-        raise HTTPException(503, "This server can't start apps (SPAWNER_URL isn't set)")
-    headers = {"Authorization": f"Bearer {key}"} if (key := token()) else {}
-    if content_type:
-        headers["Content-Type"] = content_type
-    try:
-        response = await client.put(f"{SPAWNER_URL}{path}", params=params, headers=headers, content=body,
-                                    timeout=httpx.Timeout(600, connect=10))
-    except httpx.HTTPError as e:
-        raise HTTPException(502, f"Couldn't reach the spawner: {e}")
-    if response.status_code >= 400:
-        try:
-            detail = response.json().get("detail", response.text)
-        except ValueError:
-            detail = response.text
-        raise HTTPException(502 if response.status_code == 401 else response.status_code, str(detail)[:500])
-    return response
+# A file's key in a bucket, as S3 takes it
+MAX_KEY_BYTES = 1024
+
+
+class KeepHistory(BaseModel):
+    """How much of a bucket's files' history it keeps (an app's, or any bucket's for admins)"""
+    keep_versions: int | None = Field(default=None, ge=0, le=10_000)
+    keep_days: int | None = Field(default=None, ge=0, le=36_500)
+
+
+class FileVersion(BaseModel):
+    """A version of a file in a bucket, to restore"""
+    key: str = Field(min_length=1, max_length=MAX_KEY_BYTES)
+    version: str = Field(min_length=1, max_length=100)
+
+
+def checked_key(key: str) -> str:
+    if not key or len(key.encode()) > MAX_KEY_BYTES:
+        raise HTTPException(400, f"A file's key is 1 to {MAX_KEY_BYTES} bytes")
+    return key
+
+
+async def upload(path: str, request: Request, **params) -> dict:
+    """A file sent as the request's body, sent on to the spawner as it comes (never held here)"""
+    kind = request.headers.get("content-type")
+    return (await forward("PUT", path, params=params, content=request.stream(), timeout=httpx.Timeout(600, connect=10),
+                          headers={"Content-Type": kind} if kind else None)).json()
 
 
 def checked(app_id: str) -> str:

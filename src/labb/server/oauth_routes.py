@@ -5,7 +5,7 @@
 - `POST /oauth/register` (RFC 7591), `GET /oauth/authorize`, `POST /oauth/token` (form-encoded, as
   RFC 6749 says), `POST /oauth/revoke` (RFC 7009)
 - `GET|POST /oauth/requests/{id}`: the sign-in waiting on labb's page (`/?connect=<id>`), answered
-  only from a browser session, never a key
+  only from a browser session (`person`), never a key; labb's MCP tools don't reach /oauth either
 - `GET /oauth/grants`, `DELETE /oauth/grants/{id}`: the clients you approved, in Settings → API keys
 
 The addresses are LABB_PUBLIC_URL's when it's set (behind a proxy the request's may not be the one
@@ -16,11 +16,11 @@ from html import escape
 from urllib.parse import parse_qsl
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
-from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
+from fastapi.responses import JSONResponse, RedirectResponse
 from pydantic import BaseModel
 
-from labb.server import oauth
-from labb.server.auth_routes import MCP_USER, base_url, bearer_key, current_user
+from labb.server import oauth, plain_page
+from labb.server.auth_routes import base_url, person
 
 router = APIRouter()
 
@@ -81,10 +81,9 @@ async def register(request: Request):
         return _error(e)
 
 
-def _page_error(message: str) -> HTMLResponse:
+def _page_error(message: str):
     """A sign-in that can't go back to its client (unknown client or address): said on the page"""
-    return HTMLResponse(f"<!DOCTYPE html><meta charset=utf-8><title>labb</title><p style='font:16px system-ui;"
-                        f"margin:3em auto;max-width:32em'>This sign-in can't go on: {escape(message)}</p>", status_code=400)
+    return plain_page.page("This sign-in can't go on", f"<p>{escape(message)}</p>", status=400)
 
 
 @router.get("/oauth/authorize")
@@ -94,11 +93,11 @@ def authorize(request: Request, client_id: str = "", redirect_uri: str = "", res
     """Checks the client and where it sends you back, then sends you to labb's page to approve it"""
     found = oauth.client(client_id)
     if found is None:
-        return _page_error("the app asking isn't registered here. Remove it in the app and add it again.")
+        return _page_error("The app asking isn't registered here. Remove it in the app and add it again.")
     if not redirect_uri and len(found["redirect_uris"]) == 1:
         redirect_uri = found["redirect_uris"][0]
     if not oauth.redirect_matches(redirect_uri, found["redirect_uris"]):
-        return _page_error("it would send you back to an address the app didn't register.")
+        return _page_error("It would send you back to an address the app didn't register.")
 
     def back(error: str, description: str) -> RedirectResponse:
         params = {"error": error, "error_description": description, **({"state": state} if state is not None else {})}
@@ -151,15 +150,8 @@ class Answer(BaseModel):
     approve: bool
 
 
-def in_browser(request: Request, user: dict = Depends(current_user)) -> dict:
-    """Approving takes someone logged in to the page: a key can't approve sign-ins"""
-    if bearer_key(request) or request.scope.get(MCP_USER):
-        raise HTTPException(403, "This takes logging in to labb's page")
-    return user
-
-
 @router.get("/oauth/requests/{request_id}")
-def waiting(request_id: str, user: dict = Depends(in_browser)):
+def waiting(request_id: str, user: dict = Depends(person)):
     found = oauth.waiting(request_id)
     if found is None:
         raise HTTPException(404, "That sign-in isn't waiting any more: start it again from the app")
@@ -167,7 +159,7 @@ def waiting(request_id: str, user: dict = Depends(in_browser)):
 
 
 @router.post("/oauth/requests/{request_id}")
-def answer(request_id: str, body: Answer, user: dict = Depends(in_browser)):
+def answer(request_id: str, body: Answer, user: dict = Depends(person)):
     """Where the page sends the browser next: back to the app, with a code or a no"""
     try:
         return {"redirect": oauth.answer(request_id, user, body.approve)}
@@ -176,12 +168,12 @@ def answer(request_id: str, body: Answer, user: dict = Depends(in_browser)):
 
 
 @router.get("/oauth/grants")
-def grants(user: dict = Depends(in_browser)):
+def grants(user: dict = Depends(person)):
     return oauth.grants(user["id"])
 
 
 @router.delete("/oauth/grants/{grant_id}", status_code=204)
-def revoke_grant(grant_id: str, user: dict = Depends(in_browser)):
+def revoke_grant(grant_id: str, user: dict = Depends(person)):
     if not oauth.revoke_grant(grant_id, user["id"]):
         raise HTTPException(404, "No such app")
     return Response(status_code=204)

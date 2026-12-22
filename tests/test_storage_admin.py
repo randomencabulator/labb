@@ -9,7 +9,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from labb import tools
-from labb.server import apps, storage_admin, storage_tools
+from labb.server import apps, storage_tools
 from labb.tools import storage_admin as toolset
 
 APP = "0123456789ab"
@@ -64,7 +64,8 @@ def spawner(monkeypatch, accounts):
     monkeypatch.setattr(apps, "SPAWNER_URL", "http://spawner:4100")
     monkeypatch.setattr(apps, "SPAWNER_TOKEN", "secret")
     monkeypatch.setattr(apps, "client", httpx.AsyncClient(transport=httpx.MockTransport(handle)))
-    monkeypatch.setattr(storage_admin, "client", httpx.Client(transport=httpx.MockTransport(handle)))
+    # apps.call's, as the app tools' tests do it
+    monkeypatch.setattr(httpx, "request", httpx.Client(transport=httpx.MockTransport(handle)).request)
     monkeypatch.setattr(toolset, "backend", storage_tools.Backend())
     return calls, buckets
 
@@ -120,7 +121,7 @@ def test_each_call_checks_the_user_is_an_admin(accounts, spawner):
     run = lambda tool, args, **configurable: tool.invoke(args, config={"configurable": configurable})
     # Reading runs at once
     listed = json.loads(run(toolset.list_storage_buckets, {}, admin=True, user_id=admin))
-    assert listed["buckets"][0]["owner"] == "bob" and listed["buckets"][0]["used"] == "2 KB" and listed["buckets"][0]["used_bytes"] == 2048
+    assert listed["buckets"][0]["owner"] == "bob" and listed["buckets"][0]["used"] == "2.0 KB" and listed["buckets"][0]["used_bytes"] == 2048
     # A run that says it's an admin's isn't enough: the server looks the user up
     assert "only admins" in run(toolset.list_storage_buckets, {}, admin=True, user_id=member)
     assert "only admins" in run(toolset.list_storage_buckets, {}, user_id=admin)

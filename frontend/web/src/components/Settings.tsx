@@ -375,8 +375,8 @@ function McpClients() {
             {items.map(grant => (
               <tr key={grant.id} className={grant.revoked_at ? "revoked" : undefined}>
                 <td>{grant.client_name}</td>
-                <td>{new Date(grant.created_at).toLocaleDateString()}</td>
-                <td>{grant.last_used_at ? new Date(grant.last_used_at).toLocaleString() : "never"}</td>
+                <td>{when(grant.created_at)}</td>
+                <td>{when(grant.last_used_at)}</td>
                 <td>
                   {grant.revoked_at ? (
                     "disconnected"
