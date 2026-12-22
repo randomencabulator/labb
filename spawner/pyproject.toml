@@ -12,6 +12,7 @@ dependencies = [
     "docker>=7.1",
     "dulwich>=0.24",
     "fastapi>=0.115",
+    "httpx>=0.28",
     "psycopg[binary]>=3.2",
     "uvicorn>=0.32",
 ]

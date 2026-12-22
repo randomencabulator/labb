@@ -12,9 +12,12 @@ import os
 import re
 import time
 from pathlib import Path
+from urllib.parse import quote
 
 import httpx
 from fastapi import HTTPException, Request
+from fastapi.responses import StreamingResponse
+from starlette.background import BackgroundTask
 
 SPAWNER_URL = os.getenv("SPAWNER_URL", "").rstrip("/")
 SPAWNER_TOKEN = os.getenv("SPAWNER_TOKEN", "")
@@ -72,6 +75,45 @@ async def download(path: str, **params):
     if response.status_code >= 400:
         await response.aread()
         await response.aclose()
+        try:
+            detail = response.json().get("detail", response.text)
+        except ValueError:
+            detail = response.text
+        raise HTTPException(502 if response.status_code == 401 else response.status_code, str(detail)[:500])
+    return response
+
+
+# What a stored file may be shown as on labb's own origin: images that can't carry script (not SVG)
+SHOWN_TYPES = {"image/png", "image/jpeg", "image/gif", "image/webp", "image/avif"}
+
+
+def safe_download(response, key: str) -> StreamingResponse:
+    """A stored file's answer as a download that never runs as one of labb's pages"""
+    kind = response.headers.get("content-type", "").split(";")[0].strip().lower()
+    name = key.rsplit("/", 1)[-1] or "file"
+    plain = "".join(c if c.isascii() and (c.isalnum() or c in "-_.") else "_" for c in name)
+    headers = {"Content-Disposition": f"attachment; filename=\"{plain}\"; filename*=UTF-8''{quote(name)}",
+               "X-Content-Type-Options": "nosniff", "Content-Security-Policy": "sandbox; default-src 'none'",
+               "Cache-Control": "private, no-store"}
+    if "content-length" in response.headers:
+        headers["Content-Length"] = response.headers["content-length"]
+    return StreamingResponse(response.aiter_raw(), media_type=kind if kind in SHOWN_TYPES else "application/octet-stream",
+                             headers=headers, background=BackgroundTask(response.aclose))
+
+
+async def upload(path: str, body, content_type: str | None, **params) -> httpx.Response:
+    """A request body (an upload) sent on to the spawner as it comes"""
+    if not SPAWNER_URL:
+        raise HTTPException(503, "This server can't start apps (SPAWNER_URL isn't set)")
+    headers = {"Authorization": f"Bearer {key}"} if (key := token()) else {}
+    if content_type:
+        headers["Content-Type"] = content_type
+    try:
+        response = await client.put(f"{SPAWNER_URL}{path}", params=params, headers=headers, content=body,
+                                    timeout=httpx.Timeout(600, connect=10))
+    except httpx.HTTPError as e:
+        raise HTTPException(502, f"Couldn't reach the spawner: {e}")
+    if response.status_code >= 400:
         try:
             detail = response.json().get("detail", response.text)
         except ValueError:

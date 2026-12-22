@@ -20,7 +20,8 @@ LABEL = "This app"
 DESCRIPTION = "Change, build and check the app this chat belongs to"
 # Not in "all tools": only the app's own chat has it
 ONLY_IF_ALLOWED = True
-RUN_TOGETHER = ("list_app_files", "read_app_file", "app_logs", "look_at_app", "app_history", "app_version_diff", "db_schema", "db_query")
+RUN_TOGETHER = ("list_app_files", "read_app_file", "app_logs", "look_at_app", "app_history", "app_version_diff", "db_schema", "db_query",
+                "storage_files", "storage_file_history")
 
 # Set by the server: has `files`, `read_text`, `write`, `delete`, `build`, `logs` and `look`, each
 # `(config, ...)` returning text, or raising ValueError with what went wrong
@@ -68,6 +69,14 @@ PROMPT = (
     "documents and use their memories, from its server, with labb.py (Python) or labb.js (Node): `add_labb_helper` puts "
     "one in the app's backend/ if it hasn't got it; e.g. `labb.ask(\"...\")` gives {\"text\", \"conversation\"}. Never from "
     "the app's pages or JavaScript in the browser: LABB_API_KEY is the app's secret, so pages ask the app's own server.\n"
+    "Files people upload or the app makes (images, documents, exports) go in the app's storage once it has it "
+    "(list_app_files says; the user turns it on, on its Storage tab): S3, a bucket of its own, every version of each file "
+    "kept. From its server only, with storage.py (Python) or storage.js (Node) from backend/ (`add_storage_helper` if "
+    "it hasn't got it): put(key, data, content_type), get(key), files(prefix), delete(key) (remove in Node), "
+    "history(key), restore(key, version). Keys are paths, e.g. `users/<id>/avatar.png`; serve them through an /api/ "
+    "route, since the storage isn't reachable from browsers. `storage_files` and `storage_file_history` show what's "
+    "there; `restore_storage_file` brings back an older version when the user asks for it. Small files the server "
+    "only needs itself can stay in /data.\n"
     "An app whose database API is on (db_schema says) can also use its tables straight from its page, with no server "
     "code (Postgres only, so its migrations can be Postgres's own SQL). In the React "
     "code: `const api = await import(/* @vite-ignore */ `${location.protocol}//${location.hostname}:${Number(location.port) + 100}"
@@ -355,6 +364,52 @@ def add_labb_helper(language: str, config: RunnableConfig = None) -> str:
 
 
 @tool
+def add_storage_helper(language: str, config: RunnableConfig = None) -> str:
+    """Put the storage helper into the app's backend/: storage.py ("python") or storage.js ("node"), with put, get,
+    files, delete, history and restore for the app's files in its storage (S3, every version kept). New apps have it
+    already; it works once the user turns the app's storage on (list_app_files says whether they have).
+
+    Args:
+        language: "python" or "node"
+    """
+    return _run(config, "storage_helper", language)
+
+
+@tool
+def storage_files(prefix: str = "", config: RunnableConfig = None) -> str:
+    """What's in the app's storage: how full it is, and one folder of it (its folders, and its files with their size,
+    when they last changed and how many versions each has).
+
+    Args:
+        prefix: the folder, ending in "/" (e.g. "uploads/"), or "" for the top
+    """
+    return _run(config, "storage_files", prefix)
+
+
+@tool
+def storage_file_history(key: str, config: RunnableConfig = None) -> str:
+    """One file's versions in the app's storage, newest first: each one's version id, when, and its size, or that the
+    file was deleted then.
+
+    Args:
+        key: the file's key (its path in the storage), e.g. "uploads/logo.png"
+    """
+    return _run(config, "storage_history", key)
+
+
+@tool
+def restore_storage_file(key: str, version: str, config: RunnableConfig = None) -> str:
+    """Bring a file in the app's storage back as it was in an older version, as its newest version (the ones after it
+    stay in its history, so this can be undone too). Also brings back a deleted file. Only when the user asks for it.
+
+    Args:
+        key: the file's key, as storage_files lists it
+        version: the version id, as storage_file_history lists it
+    """
+    return _run(config, "storage_restore", key, version)
+
+
+@tool
 def build_app(config: RunnableConfig = None) -> str:
     """Build the app's server (backend/) and, if that works, run the new build in place of the old one, with its
     page built first if it changed; then check it answers. Gives back whether it worked and the end of the build's
@@ -427,5 +482,6 @@ def look_at_app(path: str = "/", config: RunnableConfig = None) -> str:
     return _run(config, "look", path)
 
 
-TOOLS = [list_app_files, read_app_file, write_app_file, edit_app_file, delete_app_file, add_labb_helper, build_app, app_logs,
-         look_at_app, app_history, app_version_diff, restore_app_version, db_schema, db_query]
+TOOLS = [list_app_files, read_app_file, write_app_file, edit_app_file, delete_app_file, add_labb_helper, add_storage_helper,
+         build_app, app_logs, look_at_app, app_history, app_version_diff, restore_app_version, db_schema, db_query,
+         storage_files, storage_file_history, restore_storage_file]

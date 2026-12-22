@@ -26,7 +26,7 @@ jobs:
       # The app tester's tests drive a real Chromium (tests/test_app_tester.py)
       - name: Chromium for Playwright
         run: uv run playwright install --with-deps chromium
-      - run: uv run ruff check . crawler sandbox spawner browser sites
+      - run: uv run ruff check . crawler sandbox spawner browser sites storage
       - run: uv run pytest -q
 
   python-postgres:
@@ -61,7 +61,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        service: [crawler, sandbox, spawner, browser, sites]
+        service: [crawler, sandbox, spawner, browser, sites, storage]
     defaults:
       run:
         working-directory: ${{ matrix.service }}

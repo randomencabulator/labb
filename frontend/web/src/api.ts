@@ -689,6 +689,32 @@ export async function revokeKey(id: string, asAdmin = false) {
   await check(await request(`${asAdmin ? "/admin/keys" : "/keys"}/${encodeURIComponent(id)}`, { method: "DELETE" }));
 }
 
+// --- MCP clients signed in with OAuth (server/oauth.py) -------------------------
+
+/** A sign-in an MCP client (Claude's app, Claude Code…) is waiting for you to approve */
+export type ConnectRequest = { client_name: string; redirect_host: string; resource: string; username: string; role: string };
+
+export async function getConnectRequest(id: string): Promise<ConnectRequest> {
+  return (await check(await request(`/oauth/requests/${encodeURIComponent(id)}`))).json();
+}
+
+/** Where to send the browser next: back to the app, with the answer */
+export async function answerConnectRequest(id: string, approve: boolean): Promise<string> {
+  const found = await (await check(await request(`/oauth/requests/${encodeURIComponent(id)}`, { method: "POST", ...json({ approve }) }))).json();
+  return found.redirect;
+}
+
+/** An app you let use labb through its MCP server */
+export type McpGrant = { id: string; client_name: string; created_at: string; last_used_at: string | null; revoked_at: string | null };
+
+export async function listMcpGrants(): Promise<McpGrant[]> {
+  return (await check(await request("/oauth/grants"))).json();
+}
+
+export async function revokeMcpGrant(id: string) {
+  await check(await request(`/oauth/grants/${encodeURIComponent(id)}`, { method: "DELETE" }));
+}
+
 // --- Admin ------------------------------------------------------------------
 
 export async function listUsers(): Promise<User[]> {
@@ -1463,6 +1489,8 @@ export type App = {
   memory_used?: number | null;
   // It has a database of its own (DATABASE_URL)
   database?: boolean;
+  // It has storage of its own (an S3 bucket, every file's history kept)
+  storage?: boolean;
   // It has a server (backend/); an app without one is its page only
   server?: boolean;
   // Which build of its page (frontend/, built by itself after each change) is served
@@ -1583,6 +1611,99 @@ export const addAppApi = (id: string) => api<AppDatabase>(`/apps/${encodeURIComp
 export const removeAppApi = (id: string) => api<AppDatabase>(`/apps/${encodeURIComponent(id)}/api`, { method: "DELETE" });
 export const setAppSignups = (id: string, signups: boolean) =>
   api<AppDatabase>(`/apps/${encodeURIComponent(id)}/api`, { method: "PATCH", ...json({ signups }) });
+// Its storage: a bucket of its own on labb-storage (S3), every version of each file kept
+export type AppStorage =
+  | { available: boolean; enabled: false }
+  | {
+      available: true;
+      enabled: true;
+      bucket: string;
+      endpoint: string;
+      // Bytes kept, its history and unfinished uploads included, against its limit
+      bytes: number;
+      limit: number;
+      current_bytes: number;
+      files: number;
+      versions: number;
+      // How many older versions of each file it keeps, and for how many days (0: however old)
+      keep_versions: number;
+      keep_days: number;
+    };
+/** A version of a stored file; `deleted` is a deletion (a delete marker), `latest` the one it is now */
+export type StoredVersion = {
+  key: string;
+  version: string;
+  size: number;
+  modified: string;
+  latest: boolean;
+  deleted: boolean;
+  etag: string;
+  content_type: string | null;
+};
+const storagePath = (id: string) => `/apps/${encodeURIComponent(id)}/storage`;
+export const appStorage = (id: string) => api<AppStorage>(storagePath(id));
+export const addAppStorage = (id: string) => api<AppStorage & { app: App }>(storagePath(id), { method: "POST" });
+export const removeAppStorage = (id: string) => api<{ app: App }>(storagePath(id), { method: "DELETE" });
+export const setAppStorageHistory = (id: string, keepVersions: number, keepDays: number) =>
+  api<AppStorage>(storagePath(id), { method: "PATCH", ...json({ keep_versions: keepVersions, keep_days: keepDays }) });
+export type StorageListing = { prefix: string; folders: string[]; files: (StoredVersion & { versions: number })[]; next: string | null };
+/** One bucket's files, for StorageBrowser: an app's (as its owner) or any (as an admin) */
+export type BucketFiles = {
+  files: (prefix: string, cursor?: string) => Promise<StorageListing>;
+  history: (key: string) => Promise<{ key: string; versions: StoredVersion[] }>;
+  downloadUrl: (key: string, version?: string) => string;
+  upload: (key: string, file: Blob) => Promise<StoredVersion>;
+  /** Without a version the file is deleted (its history kept); with one, that version is gone for good */
+  remove: (key: string, version?: string) => Promise<unknown>;
+  restore: (key: string, version: string) => Promise<StoredVersion>;
+};
+const keyed = (key: string, version?: string) => new URLSearchParams(version ? { key, version } : { key });
+const bucketFiles = (base: string): BucketFiles => ({
+  files: (prefix, cursor = "") => api<StorageListing>(`${base}/files?${new URLSearchParams({ prefix, cursor })}`),
+  history: key => api<{ key: string; versions: StoredVersion[] }>(`${base}/history?${keyed(key)}`),
+  downloadUrl: (key, version) => `${base}/download?${keyed(key, version)}`,
+  upload: (key, file) =>
+    api<StoredVersion>(`${base}/file?${keyed(key)}`, {
+      method: "PUT",
+      headers: { "Content-Type": file.type || "application/octet-stream" },
+      body: file,
+    }),
+  remove: (key, version) => api(`${base}/file?${keyed(key, version)}`, { method: "DELETE" }),
+  restore: (key, version) => api<StoredVersion>(`${base}/restore`, { method: "POST", ...json({ key, version }) }),
+});
+export const appBucketFiles = (id: string) => bucketFiles(storagePath(id));
+
+// Every bucket on the apps' storage, for admins (Settings → Storage)
+export type StorageBucket = {
+  name: string;
+  // An app's (app-<id>), a scratch copy's, or one an admin made
+  kind: "app" | "scratch" | "shared";
+  created?: string;
+  max_bytes: number;
+  bytes: number;
+  current_bytes: number;
+  files: number;
+  versions: number;
+  keep_versions: number;
+  keep_days: number;
+  // Its size was set for it, not the server's for apps
+  own_size: boolean;
+  app: { id: string; name: string; owner: string; owner_name?: string | null } | null;
+};
+export type StorageOverview = { available: boolean; endpoint?: string; default_bytes?: number; bytes?: number; buckets: StorageBucket[] };
+export type BucketKey = { access_key_id: string; secret_access_key: string; bucket: string; region: string };
+export type BucketSettingsChange = { max_mb?: number; keep_versions?: number; keep_days?: number };
+const bucketPath = (name: string) => `/admin/storage/buckets/${encodeURIComponent(name)}`;
+export const storageOverview = () => api<StorageOverview>("/admin/storage");
+export const makeBucket = (body: { name: string } & BucketSettingsChange) =>
+  api<StorageBucket & { key: BucketKey; endpoint: string }>("/admin/storage/buckets", { method: "POST", ...json(body) });
+export const changeBucket = (name: string, body: BucketSettingsChange) =>
+  api<StorageBucket>(bucketPath(name), { method: "PATCH", ...json(body) });
+/** An app's new key goes to the app (`to_app`); one of an admin's bucket is in the answer, only now */
+export const newBucketKey = (name: string) =>
+  api<{ bucket: string; to_app?: string; key?: BucketKey; endpoint?: string }>(`${bucketPath(name)}/keys`, { method: "POST" });
+export const removeBucket = (name: string) => api<{ removed: boolean }>(bucketPath(name), { method: "DELETE" });
+export const adminBucketFiles = (name: string) => bucketFiles(bucketPath(name));
 /** Someone who signed up on an app's API: the app's own user, not labb's */
 export type AppUser = { id: string; email: string; disabled: boolean; created_at: string; last_sign_in_at: string | null; sessions: number };
 export const appUsers = (id: string, offset = 0) =>

@@ -77,6 +77,24 @@ def spawner(monkeypatch):
                 return httpx.Response(200, json={"users": [{"id": USER, "email": "ann@example.com"}], "total": 1,
                                                  "offset": int(request.url.params.get("offset", 0))})
             return httpx.Response(204)
+        if len(parts) >= 3 and parts[2] == "storage":
+            asked = dict(request.url.params)
+            if parts[3:] == ["file"] and request.method == "GET":
+                kind = {"a.html": "text/html", "cat.png": "image/png"}.get(asked["key"].rsplit("/", 1)[-1], "text/plain")
+                return httpx.Response(200, stream=httpx.ByteStream(b"<script>alert(1)</script>"), headers={"content-type": kind})
+            if parts[3:] == ["file"] and request.method == "PUT":
+                return httpx.Response(200, json={"key": asked["key"], "body": request.content.decode(),
+                                                 "type": request.headers.get("content-type")})
+            if parts[3:]:
+                return httpx.Response(200, json={"asked": asked, "body": json.loads(request.content) if request.content else None})
+            if request.method == "POST":
+                app["storage"] = True
+                return httpx.Response(200, json={"enabled": True, "bucket": f"app-{ID}", "app": app})
+            if request.method == "DELETE":
+                app["storage"] = False
+                return httpx.Response(200, json={"app": app})
+            return httpx.Response(200, json={"available": True, "enabled": app.get("storage", False),
+                                             **({"keep_versions": json.loads(request.content)["keep_versions"]} if request.method == "PATCH" else {})})
         if len(parts) >= 3 and parts[2] == "database":
             if parts[3:] == ["dump"]:
                 return httpx.Response(200, stream=httpx.ByteStream(b"-- dump"), headers={"content-type": "application/sql"})
@@ -335,6 +353,37 @@ def test_a_database_through_the_server(client, spawner, accounts):
                          ("GET", "/database/download")]:
         assert member.request(method, f"/apps/{ID}{path}").status_code == 404, path
     assert member.post(f"/apps/{ID}/database/query", json={"sql": "select 1"}).status_code == 404
+
+
+def test_storage_through_the_server(client, spawner, accounts):
+    from labb.server import app as server
+    client.post("/apps", json={"name": "Mine"})
+    assert client.get(f"/apps/{ID}/storage", headers=JSON).json() == {"available": True, "enabled": False}
+    made = client.post(f"/apps/{ID}/storage").json()
+    assert made["bucket"] == f"app-{ID}" and made["app"]["storage"] is True and "upstream" not in made["app"]
+    assert client.patch(f"/apps/{ID}/storage", json={"keep_versions": 5}).json()["keep_versions"] == 5
+    assert client.patch(f"/apps/{ID}/storage", json={"keep_versions": -1}).status_code == 422
+    listed = client.get(f"/apps/{ID}/storage/files", params={"prefix": "docs/"}, headers=JSON).json()
+    assert listed["asked"]["prefix"] == "docs/" and listed["asked"]["owner"]
+    assert client.get(f"/apps/{ID}/storage/history", params={"key": "a b.txt"}, headers=JSON).json()["asked"]["key"] == "a b.txt"
+    restored = client.post(f"/apps/{ID}/storage/restore", json={"key": "a.txt", "version": "v1"}).json()
+    assert restored["body"] == {"key": "a.txt", "version": "v1"}
+    sent = client.put(f"/apps/{ID}/storage/file", params={"key": "up/é.txt"}, content=b"hello", headers={"Content-Type": "text/plain"}).json()
+    assert sent == {"key": "up/é.txt", "body": "hello", "type": "text/plain"}
+    deleted = client.delete(f"/apps/{ID}/storage/file", params={"key": "a.txt", "version": "v2"}).json()
+    assert deleted["asked"]["version"] == "v2"
+    # What the app's users stored never runs as one of labb's pages: a download, sandboxed, its type only if it's a plain image
+    got = client.get(f"/apps/{ID}/storage/download", params={"key": "x/a.html"}, headers={"Sec-Fetch-Mode": "navigate", "Accept": "text/html"})
+    assert got.content == b"<script>alert(1)</script>"
+    assert got.headers["content-type"] == "application/octet-stream" and got.headers["content-disposition"].startswith('attachment; filename="a.html"')
+    assert got.headers["x-content-type-options"] == "nosniff" and "sandbox" in got.headers["content-security-policy"]
+    assert client.get(f"/apps/{ID}/storage/download", params={"key": "cat.png"}).headers["content-type"] == "image/png"
+    assert client.delete(f"/apps/{ID}/storage").json()["app"]["storage"] is False
+    member = TestClient(server.app, headers={"Authorization": f"Bearer {accounts['member'][1]}", **JSON})
+    for method, path in [("GET", "/storage"), ("POST", "/storage"), ("DELETE", "/storage"), ("GET", "/storage/files"),
+                         ("GET", "/storage/history?key=a"), ("GET", "/storage/download?key=a"), ("DELETE", "/storage/file?key=a"),
+                         ("PUT", "/storage/file?key=a")]:
+        assert member.request(method, f"/apps/{ID}{path}").status_code == 404, path
 
 
 def test_an_api_through_the_server(client, spawner, accounts):

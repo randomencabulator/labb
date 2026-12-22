@@ -5,6 +5,7 @@ import {
   type AppSettings,
   type AppVersion,
   type AppDatabase,
+  type AppStorage,
   type AppUser,
   type QueryResult,
   type Build,
@@ -12,6 +13,11 @@ import {
   type Starter,
   addAppApi,
   addAppDatabase,
+  addAppStorage,
+  appBucketFiles,
+  appStorage,
+  removeAppStorage,
+  setAppStorageHistory,
   appDataUrl,
   appSourceUrl,
   appDatabase,
@@ -61,6 +67,7 @@ import {
   DownloadIcon,
   ExternalIcon,
   FileIcon,
+  FolderIcon,
   GearIcon,
   HammerIcon,
   MoreIcon,
@@ -73,6 +80,7 @@ import {
 } from "./Icons";
 import { toast } from "./Toaster";
 import { FileEditor, type FileStore } from "./FileEditor";
+import { KeepHistory, StorageBrowser, StorageMeter } from "./StorageBrowser";
 
 const LIST_MS = 5000;
 // How often an open app's state and, when shown, its logs are looked at
@@ -1070,12 +1078,100 @@ function DatabasePanel({ app, onChanged }: { app: App; onChanged: (app: App) => 
   );
 }
 
-type Panel = "files" | "history" | "database" | "build" | "logs" | "settings";
+/** Its storage: turned on or off here, how full it is and how much history it keeps, beside its files (StorageBrowser) */
+function StoragePanel({ app, onChanged }: { app: App; onChanged: (app: App) => void }) {
+  const [state, setState] = useState<AppStorage | null>(null);
+  const [problem, setProblem] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const store = useMemo(() => appBucketFiles(app.id), [app.id]);
+
+  const load = useCallback(() => appStorage(app.id).then(setState, e => setProblem((e as Error).message)), [app.id]);
+  useEffect(() => {
+    load();
+  }, [load]);
+
+  const doing = async (work: () => Promise<unknown>, done: string) => {
+    setBusy(true);
+    try {
+      await work();
+      toast(done);
+    } catch (e) {
+      toast((e as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  };
+  const add = () =>
+    doing(async () => {
+      const made = await addAppStorage(app.id);
+      setState(made);
+      onChanged(made.app);
+    }, `${app.name} has storage, and started again with S3_BUCKET and its key`);
+  const remove = async () => {
+    const typed = window.prompt(
+      `Remove ${app.name}'s storage, every file in it and all their history? It can't be undone. Type the app's name to remove it:`,
+    );
+    if (typed === null) return;
+    if (typed.trim() !== app.name) return toast("The name didn't match: nothing was removed");
+    await doing(async () => {
+      onChanged((await removeAppStorage(app.id)).app);
+      await load();
+    }, "Its storage is gone");
+  };
+  const saveKeep = (versions: number, days: number) =>
+    doing(async () => setState(await setAppStorageHistory(app.id, versions, days)), "Saved: older versions past that are gone");
+
+  if (app.legacy) return <p className="hint app-message">This app was made before apps had files of their own, so it can't have storage.</p>;
+  if (!state) return <p className="hint app-message">{problem ?? "Loading…"}</p>;
+  if (!state.enabled) {
+    return (
+      <div className="app-db-empty">
+        {state.available ? (
+          <>
+            <p>
+              <b>Give {app.name} storage for files:</b> a bucket of its own on this server, for uploads, images and documents. Every
+              version of each file is kept, so one that was overwritten or deleted can be brought back. Its server gets{" "}
+              <code>S3_BUCKET</code> and a key for it, for any S3 client, or the starters' <code>storage.py</code> and{" "}
+              <code>storage.js</code>. The chat beside it can use them.
+            </p>
+            <button type="button" className="primary icon-text" onClick={add} disabled={busy}>
+              <FolderIcon /> {busy ? "Adding…" : "Add storage"}
+            </button>
+          </>
+        ) : (
+          <p className="hint">This server has no storage for apps.</p>
+        )}
+      </div>
+    );
+  }
+  return (
+    <StorageBrowser
+      store={store}
+      onChanged={load}
+      side={
+        <>
+          <StorageMeter bytes={state.bytes} limit={state.limit} files={state.files} versions={state.versions} />
+          <b>History</b>
+          <KeepHistory versions={state.keep_versions} days={state.keep_days} busy={busy} onSave={saveKeep} />
+          <span className="muted">
+            For any S3 client: bucket <code>{state.bucket}</code> at <code>{state.endpoint}</code>, path-style.
+          </span>
+          <button type="button" className="link" onClick={remove} disabled={busy}>
+            Remove its storage
+          </button>
+        </>
+      }
+    />
+  );
+}
+
+type Panel = "files" | "history" | "database" | "storage" | "build" | "logs" | "settings";
 
 const PANELS: { id: Panel; label: string; icon: ReactNode }[] = [
   { id: "files", label: "Files", icon: <FileIcon /> },
   { id: "history", label: "History", icon: <ClockIcon /> },
   { id: "database", label: "Database", icon: <DatabaseIcon /> },
+  { id: "storage", label: "Storage", icon: <FolderIcon /> },
   { id: "build", label: "Build", icon: <HammerIcon /> },
   { id: "logs", label: "Logs", icon: <TerminalIcon /> },
   { id: "settings", label: "Settings", icon: <GearIcon /> },
@@ -1518,6 +1614,15 @@ export function AppView({ id }: { id: string }) {
                   {panel === "history" && <History app={app} onRestored={() => setUnbuilt(true)} />}
                   {panel === "database" && (
                     <DatabasePanel
+                      app={app}
+                      onChanged={changed => {
+                        setApp(changed);
+                        setLoads(n => n + 1);
+                      }}
+                    />
+                  )}
+                  {panel === "storage" && (
+                    <StoragePanel
                       app={app}
                       onChanged={changed => {
                         setApp(changed);

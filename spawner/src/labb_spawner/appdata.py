@@ -11,6 +11,7 @@
   sets; kept encrypted the same way, never given back, and not the user's to change.
 - Its database's password (database.py), kept encrypted the same way: the app gets DATABASE_URL.
 - Its API's (its API role's password and the secret its tokens are signed with), the same way.
+- Its storage's key (storage.py), the same way: the app gets S3_ENDPOINT, S3_BUCKET and AWS_*.
 """
 
 import json
@@ -31,7 +32,10 @@ DATA_LIMIT = int(os.getenv("APP_DATA_MB", "1024")) * 1024 * 1024
 NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]{0,63}")
 # What labb sets itself, so an app always has them as labb means them
 LABB_VARIABLES = {"LABB_URL", "LABB_API_KEY"}
-RESERVED = {"PORT", "APP_NAME", "DATABASE_URL"} | LABB_VARIABLES
+# Its storage's (storage.VARIABLES): the S3_ ones always labb's, the AWS_ ones while it has storage (an
+# app without may use AWS itself)
+STORAGE_VARIABLES = {"S3_ENDPOINT", "S3_BUCKET", "AWS_ENDPOINT_URL_S3", "AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_REGION"}
+RESERVED = {"PORT", "APP_NAME", "DATABASE_URL", "S3_ENDPOINT", "S3_BUCKET"} | LABB_VARIABLES
 MAX_VARIABLES = 50
 MAX_VALUE = 8192
 
@@ -102,7 +106,7 @@ def _read(app_id: str) -> dict:
     except (OSError, ValueError):
         found = {}
     return {"variables": found.get("variables", []), "labb": found.get("labb", {}), "database": found.get("database"),
-            "api": found.get("api")}
+            "api": found.get("api"), "storage": found.get("storage")}
 
 
 def _write(app_id: str, stored: dict):
@@ -171,6 +175,28 @@ def set_api_secrets(app_id: str, secrets_: dict | None):
     _write(app_id, stored)
 
 
+def storage_key(app_id: str) -> dict | None:
+    """Its bucket and the key for it, if it has storage"""
+    stored = _read(app_id)["storage"]
+    if not stored:
+        return None
+    try:
+        return json.loads(_fernet().decrypt(stored.encode()))
+    except (InvalidToken, ValueError):
+        return None
+
+
+def storage_clashes(app_id: str) -> list[str]:
+    """The app's own variables storage would take the names of"""
+    return sorted(v["name"] for v in _stored(app_id) if v["name"] in STORAGE_VARIABLES)
+
+
+def set_storage_key(app_id: str, held: dict | None):
+    stored = _read(app_id)
+    stored["storage"] = _fernet().encrypt(json.dumps(held).encode()).decode() if held else None
+    _write(app_id, stored)
+
+
 def environment(app_id: str) -> dict[str, str]:
     """The app's variables for its container, secrets decrypted; labb's after the user's"""
     env = {}
@@ -191,6 +217,9 @@ def environment(app_id: str) -> dict[str, str]:
     if (password := database_password(app_id)) is not None:
         from labb_spawner import database
         env["DATABASE_URL"] = database.url(app_id, password)
+    if (held := storage_key(app_id)) is not None:
+        from labb_spawner import storage
+        env.update(storage.environment(held))
     return env
 
 
@@ -206,6 +235,8 @@ def save_settings(app_id: str, variables: list[dict]) -> list[dict]:
             raise HTTPException(400, f"{name!r} can't be a variable's name: letters, digits and _, not starting with a digit")
         if name in RESERVED:
             raise HTTPException(400, f"{name} is labb's to set")
+        if name in STORAGE_VARIABLES and storage_key(app_id) is not None:
+            raise HTTPException(400, f"{name} is labb's to set while the app has storage")
         if name in seen:
             raise HTTPException(400, f"{name} is there twice")
         seen.add(name)

@@ -99,6 +99,7 @@ To undo it: `sudo rm /etc/systemd/system/ollama.service.d/labb.conf && sudo syst
 | Notes (`src/labb/tools/notes.py`) | `read_notes`, `write_notes`: notes the agent keeps for later (decisions, findings, unfinished work): the project's `.labb/notes.md` in the terminal, your own on the server in the web chat, tasks and workflows, the app's own in an app's chat; see [Notes](#notes). No approval needed | Both |
 | Questions (`src/labb/tools/questions.py`) | `ask_user`: asks you one question with 2 to 4 choices (its recommendation first); pick a number or type your own answer. With `-p` it goes on with its recommendation | Terminal |
 | MCP | Tools of the servers in the [settings files](#settings-files), as `mcp__<server>__<tool>` | Terminal |
+| Storage (`src/labb/tools/storage_admin.py`) | `list_storage_buckets`, `list_bucket_files`, `bucket_file_history`, `create_storage_bucket`, `configure_storage_bucket`, `new_storage_bucket_key`, `delete_storage_bucket`, `restore_bucket_file`, `delete_bucket_file`: the server's [storage buckets](#apps), for admins only (not agents, tasks or app chats). Reading runs at once; the rest asks in the chat. The same tools are the MCP server `/mcp/storage` | Web (admins) |
 | MCP (server) | Tools of the servers an admin adds in Settings → MCP servers, for the default assistant: pick a well-known one or search the [MCP Registry](https://registry.modelcontextprotocol.io), fill in what it needs (a token, a folder) and **Add and connect**; or write them by hand in the same format as `mcpServers`. They're kept encrypted. Packages run on the server with `npx` or `uvx` (both in the Docker image) or `docker` (not in it), and the page says when the server lacks one. Read-only ones run right away; the others ask in the chat (**Allow** / **Don't allow**, with an optional reason), and don't run in scheduled tasks | Web |
 
 Small models can struggle with exact edits: turn the edit tools off with `--disallowed-tools edits` or `"tools": {"deny": ["edits"]}`, and changes go through `run_command` again.
@@ -393,7 +394,7 @@ Under the checks, **Resources** shows what everything uses, updated every 5 seco
 | Apps | apps per person (10), apps in all (`APP_MAX_TOTAL`, 0: as many as there are ports), memory (256 MB), processor (50% of one) and processes (128) per app, data per app (1,024 MB), database per app (512 MB), database connections per app (10), environment variables per app (50), files per app (500), file size (1 MB), source size (20 MB), stop apps unused for (0 minutes: never), time per build (600 seconds), memory per build (1,024 MB), builds at once (2) |
 | Artifacts | artifacts per person (50), files per artifact (300), file size (1 MB), artifact size (10 MB), time per build (180 seconds), memory per build (2,048 MB), published page size (100 MB) and files (10,000) |
 
-The Apps and Artifacts limits are the spawner's and labb-sites' own: their defaults are their environment variables (`APP_MAX_PER_OWNER`, `APP_MEMORY`, `ARTIFACT_MAX`, `SITES_MAX_MB`…), the page shows and saves them through the server, and each service keeps what's saved (`SPAWNER_DATA/limits.json`, and `limits.json` beside labb-sites' token). When one can't be reached, the page says so and shows the rest.
+The Apps and Artifacts limits are the spawner's and labb-sites' own: their defaults are their environment variables (`APP_MAX_PER_OWNER`, `APP_MEMORY`, `APP_STORAGE_MB`, `ARTIFACT_MAX`, `SITES_MAX_MB`…), the page shows and saves them through the server, and each service keeps what's saved (`SPAWNER_DATA/limits.json`, and `limits.json` beside labb-sites' token). When one can't be reached, the page says so and shows the rest.
 
 How many tasks and workflow runs the server works on at once is set when it starts, with `TASK_WORKERS` and `WORKFLOW_WORKERS`.
 
@@ -660,6 +661,16 @@ An app keeps what it must remember in `/data`, the one place it can write that s
 
 An app can have a **database** of its own (Postgres, on the apps' own server, not labb's): **Add a database** on its Database tab, and it starts again with `DATABASE_URL`. Its tables come from **migrations**, `db/migrations/0001_….sql` files applied in order at each Rebuild (one that fails fails the build, and the last good build runs on; one that ran can't be changed, only followed by a new one). The tab shows its tables and rows, runs SQL (read-only unless you tick Allow changes), downloads it as SQL, and removes it. Each is limited to `APP_DB_MB` (512 by default), and the nightly backup has all of them (`apps-db.sql.gz`).
 
+An app can have **storage** for files of its own (uploads, images, documents): **Add storage** on its Storage tab gives it a bucket on [labb-storage](../storage/README.md), which speaks S3, and it starts again with `S3_ENDPOINT`, `S3_BUCKET` and a key (`AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `AWS_REGION`, `AWS_ENDPOINT_URL_S3`) that opens only that bucket. Any S3 client works from its server (path-style addressing), and the Python and Node starters have `backend/storage.py` and `backend/storage.js`, which need no packages: `put`, `get`, `files`, `delete`, `history`, `restore`. Storage is reached only from apps' servers, never from browsers, so pages get files through the app's own `/api/`. **Every version of each file is kept**: writing a file again keeps the one before, and deleting it leaves its history, so the Storage tab lists a folder's files and, for each, its versions, to download one, **Restore** it (it becomes the newest, and the ones after it stay), or remove one for good. The tab also uploads files and sets how much history stays: up to 20 older versions of each file, for 30 days, by default (0 days: however old). The app's chat can list what's there, see a file's versions and restore one when you ask. Each app's storage is limited to `APP_STORAGE_MB` (1024 by default; Settings → Limits), which counts its history too: a full one takes deletes but refuses writes until files or old versions go. Removing the storage, or the app, removes every file and its history. A scratch copy for the app tester gets an empty bucket of its own. The nightly backup has all of it (`apps-storage.tar.gz`).
+
+**Admins see every bucket** in Settings → **Storage**: each one's app and owner, how much it holds (its history included) against its size, its files and versions, and how much history it keeps, biggest first. Opening a bucket browses its files and versions as an app's Storage tab does, and changes its **size** (an app's bucket can have its own, in place of `APP_STORAGE_MB`), its history settings, gives it a **new key** (an app's goes to the app, which starts again with it) or deletes it. Admins can also **make buckets of their own** there, for anything on the apps' network: its key is shown once, as the S3 variables to paste into an app's settings as secrets. The same can be done by asking labb in a chat (admins only: list the buckets, make one, resize it, restore a file; anything that changes storage asks first), and by any MCP client with an admin's API key (Settings → API keys; see [API](#api)): labb's **MCP server for storage** is `/mcp/storage` on the server, with the same tools. For labb in the terminal, in `.labb/settings.json` (or `~/.labb/settings.json`):
+
+```json
+{"mcpServers": {"labb-storage": {"url": "https://labb.example/mcp/storage", "headers": {"Authorization": "Bearer lb_…"}}}}
+```
+
+Claude Code takes the same with `claude mcp add --transport http labb-storage https://labb.example/mcp/storage --header "Authorization: Bearer lb_…"`. It only takes admins' keys, never a browser session. A key a tool shows (making a bucket, a new key) goes into that chat's or client's history, like anything a tool answers.
+
 With a database, an app can also turn on **its API** (on the Database tab): its tables over HTTP at its port + 100 (`http://labb.lan:9200/rest/` for an app on 9100), so its pages can read and write data with no server code. It has only what the app's migrations grant to the `anon` role (`GRANT SELECT ON items TO anon;`), and nothing by default; for https, Caddy serves 9200–9299 too, and other devices need those ports through the firewall.
 
 Its API also has **sign-in for the app's own users** (not labb's): its pages load `/client.js` from it (`api.signUp`, `api.signIn`, `api.from('notes').select()`…), and row-level security in its migrations decides which rows each signed-in user sees, with `auth.uid()`. The Database tab lists them under **Users**, where you can disable or remove one (they're signed out at once) and close sign-ups. There's no email confirmation or password reset by email yet.
@@ -720,9 +731,36 @@ Google and Microsoft only send people back to `localhost` or to an `https` addre
 
 Tokens are encrypted with `LABB_SECRET_KEY` and refreshed on their own (GitHub's and Notion's don't run out); disconnecting revokes them where the app can (Google, GitHub). If an app turns a connection down (a changed password, removed access, 7 days in Google's testing), it shows as needing connecting again. What the assistant reads goes to the model it's chatting with, so with OpenAI or Anthropic it leaves your network.
 
+### Using labb from Claude and other MCP clients
+
+labb is an MCP server too: `/mcp` on the server. With it, Claude's apps (web, desktop, mobile), Claude Code or any other MCP client can use all of labb as you: everything you can do in the page, and nothing more (a member's sign-in is a member, an admin's an admin).
+
+**Signing in is OAuth, with labb as its own sign-in server.** Nothing to set up: the client finds where to sign in from `/mcp` itself, registers, and sends you to labb's page, where you log in and approve it. It gets a token for `/mcp` only (an hour, renewed by itself; a renewal token used twice ends the sign-in, as only a copy would be), never your password or an API key. **Settings → API keys → Apps connected with MCP** lists what you approved, and **Disconnect** ends it at once. Only Claude's own addresses and this computer (`localhost`, for Claude Code) can be sent back to, so a page elsewhere can't ask you to approve itself; `MCP_OAUTH_REDIRECTS` (addresses, comma-separated) allows others' clients.
+
+**The server has to be on the internet with https** for Claude's apps, which connect from Anthropic's cloud, not from your network: with your own domain ([HTTPS](#https), `./setup.sh domain`) or a tunnel, and `LABB_PUBLIC_URL` set to that address. Claude Code on your own network works with any address labb has.
+
+- **Claude** (claude.ai, Claude Desktop, the mobile apps): Settings → Connectors → **Add custom connector**, the URL `https://<your labb>/mcp`, no client ID; then **Connect**.
+- **Claude Code**: `claude mcp add --transport http labb https://<your labb>/mcp`, then `/mcp` to sign in.
+
+Its tools:
+
+| Tool | |
+| --- | --- |
+| `find_labb_routes` | Search labb's [API](#api): each route's method, path and what it does, and with a few matches their parameters and body. Read-only |
+| `labb_get` | Call a route with GET: lists, details, settings, logs, files. Read-only |
+| `labb_send` | POST, PUT or PATCH one with a JSON body: make, change, start, run |
+| `labb_delete` | DELETE one (marked destructive, so clients ask first) |
+| `chat_with_labb` | A message to labb's own agent, in a new chat or one of yours (an agent, an app's chat, a model): the chat is one of yours in the page too. A tool there that asks first stops with `waiting_for_approval` |
+| `wait_for_labb` | The reply being written in a chat, from its start |
+| `answer_labb_approval` | Allow or refuse what labb's agent waits on, then wait for the rest of the reply |
+
+**Working on apps from Claude:** an app's code is its routes, as the page's Files tab uses them: `GET /apps/{id}/files` lists its files, `GET`/`PUT`/`DELETE /apps/{id}/files/{path}` reads, writes (`{"content"}`) and deletes one, `GET /apps/{id}/search?q=` searches them, `POST /apps/{id}/build` builds and runs it, `GET /apps/{id}/logs` and `…/build` say how it went, and `…/versions` lets you see and restore earlier versions. A page in `frontend/` builds by itself after a change. Or hand the work to labb's own app agent with `chat_with_labb` and `app_id`, which builds, reads the logs and fixes what fails in the app's chat. A call that takes longer than 2 minutes (a build can) answers that it's still going on, and goes on to its end.
+
+What makes sign-ins and keys (`/auth`, `/keys`, `/oauth`, `/admin/keys`) is left out, so a client can't turn its sign-in into a key that lasts. Claude asks before each tool that isn't read-only, unless you tell it not to for that tool.
+
 ### API
 
-Everything except `/health`, `/version`, `/wheels/…`, `/install.sh` and the page needs the session cookie (plus `X-Labb: 1` for changes) or `Authorization: Bearer lb_…`.
+Everything except `/health`, `/version`, `/wheels/…`, `/install.sh`, signing in with OAuth and the page needs the session cookie (plus `X-Labb: 1` for changes) or `Authorization: Bearer lb_…`.
 
 | Endpoints | |
 | --- | --- |
@@ -739,6 +777,11 @@ Everything except `/health`, `/version`, `/wheels/…`, `/install.sh` and the pa
 | `GET /models`, `GET /cli_sessions` | Models to pick from, and whether there's a browser; labb sessions |
 | `GET /browser-api/{thread}/state`, `…/frame`, `POST …/input`, `POST /browser-api/act`, `POST /browser-api/view/done`, `DELETE /browser-api/profile`, `GET`/`POST /browser-api/trusted`, `DELETE /browser-api/trusted/{site}` | [The browser](#the-browser): its tabs, what it shows as a JPEG, your clicks and keys; acting (labb on the PCs); keeping sign-ins; signing out of everything; your trusted sites. Always your own |
 | `/admin/providers[/{name}]`, `POST /admin/providers/{name}/test`, `GET`/`PUT /admin/models` | Providers (`{"base_url"?, "api_key"?, "clear_key"?, "enabled"?}`; `DELETE` goes back to `.env`) and the model settings (`{"default"?, "context_window"? (tokens, null for `.env`'s), "ollama_num_ctx"? (tokens, null for `OLLAMA_NUM_CTX`), "offer"?: "all"\|"chosen", "chosen"?: [{"spec", "label"?, "admins_only"?}]}`), admins only |
+| `GET /admin/storage`, `POST /admin/storage/buckets`, `GET`/`PATCH`/`DELETE /admin/storage/buckets/{name}`, `POST …/keys`, `GET …/files`, `…/history`, `…/download`, `PUT`/`DELETE …/file`, `POST …/restore` | Admins: every storage bucket (whose, how full), admins' own buckets (`{"name", "max_mb"?, "keep_versions"?, "keep_days"?}`, the key in the answer only), a bucket's size (`max_mb`, 0: the server's) and history, a new key, its files ([Apps](#apps)) |
+| `POST /mcp/storage` | The same as an MCP server (Streamable HTTP, JSON answers), for an admin's API key only |
+| `POST /mcp` | labb's MCP server ([Using labb from Claude](#using-labb-from-claude-and-other-mcp-clients)), for OAuth tokens only |
+| `/.well-known/oauth-protected-resource/mcp`, `/.well-known/oauth-authorization-server`, `POST /oauth/register`, `GET /oauth/authorize`, `POST /oauth/token`, `POST /oauth/revoke` | Signing in to it: discovery, registering a client, approving on the page (`/?connect=<id>`), tokens (form-encoded, PKCE S256), revoking |
+| `GET /oauth/grants`, `DELETE /oauth/grants/{id}` | The MCP clients you approved, and disconnecting one (from the page only) |
 | `POST`/`DELETE /sync/{thread_id}` | Save or delete a session a PC sends |
 | `/auth/…`, `/keys`, `/admin/…` | Accounts, labb's device login, API keys, users, invites |
 | `/ollama/api/{chat,show,tags,version,ps}`, `GET /crawler/{read,search,health}` | The gateway |

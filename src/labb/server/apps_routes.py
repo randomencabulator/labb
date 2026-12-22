@@ -8,7 +8,7 @@ from urllib.parse import quote
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from fastapi.responses import StreamingResponse
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from starlette.background import BackgroundTask
 
 from labb import chats
@@ -57,7 +57,7 @@ BUILD_TIMEOUT = 660
 
 # What the page gets of an app; the owner is the user asking, and where it runs stays here
 PUBLIC = ("id", "name", "port", "status", "detail", "restarts", "created", "build", "legacy", "memory_limit", "memory_used",
-          "database", "server", "page")
+          "database", "storage", "server", "page")
 
 
 def public(app: dict) -> dict:
@@ -333,6 +333,87 @@ async def download_database(app_id: str, user: dict = Depends(current_user)):
     name = "".join(c if (c.isascii() and c.isalnum()) or c in "-_" else "-" for c in app["name"]).strip("-") or "app"
     return StreamingResponse(response.aiter_raw(), media_type="application/sql", background=BackgroundTask(response.aclose),
                              headers={"Content-Disposition": f'attachment; filename="{name}-database.sql"'})
+
+
+class StorageSettings(BaseModel):
+    keep_versions: int | None = Field(default=None, ge=0, le=10_000)
+    keep_days: int | None = Field(default=None, ge=0, le=36_500)
+
+
+class StorageRestore(BaseModel):
+    key: str = Field(min_length=1, max_length=1024)
+    version: str = Field(min_length=1, max_length=100)
+
+
+@router.get("/{app_id}/storage")
+async def get_storage(app_id: str, user: dict = Depends(current_user)):
+    """Its storage: whether it has it, how full it is (with its history) and how much history it keeps"""
+    return (await forward("GET", f"/apps/{checked(app_id)}/storage", params={"owner": user["id"]})).json()
+
+
+@router.post("/{app_id}/storage")
+async def make_storage(app_id: str, user: dict = Depends(current_user)):
+    """A bucket of its own, and the app started again with the key for it"""
+    found = (await forward("POST", f"/apps/{checked(app_id)}/storage", params={"owner": user["id"]}, timeout=180)).json()
+    return {**found, "app": public(found["app"])}
+
+
+@router.patch("/{app_id}/storage")
+async def change_storage(app_id: str, body: StorageSettings, user: dict = Depends(current_user)):
+    return (await forward("PATCH", f"/apps/{checked(app_id)}/storage", params={"owner": user["id"]},
+                          json=body.model_dump())).json()
+
+
+@router.delete("/{app_id}/storage")
+async def remove_storage(app_id: str, user: dict = Depends(current_user)):
+    """Its bucket and everything in it, history too"""
+    found = (await forward("DELETE", f"/apps/{checked(app_id)}/storage", params={"owner": user["id"]}, timeout=180)).json()
+    return {"app": public(found["app"])}
+
+
+@router.get("/{app_id}/storage/files")
+async def storage_files(app_id: str, prefix: str = "", cursor: str = "", user: dict = Depends(current_user)):
+    """One folder of it: its folders, and its files as their newest version"""
+    return (await forward("GET", f"/apps/{checked(app_id)}/storage/files",
+                          params={"owner": user["id"], "prefix": prefix, "cursor": cursor})).json()
+
+
+@router.get("/{app_id}/storage/history")
+async def storage_history(app_id: str, key: str, user: dict = Depends(current_user)):
+    """A file's versions, newest first, deletions among them"""
+    return (await forward("GET", f"/apps/{checked(app_id)}/storage/history", params={"owner": user["id"], "key": key})).json()
+
+
+@router.get("/{app_id}/storage/download")
+async def storage_download(app_id: str, key: str, version: str | None = None, user: dict = Depends(current_user)):
+    """A version of a file, always as a download: it's what the app's users uploaded, so it never runs as one of
+    labb's pages (attachment, sandboxed, not sniffed; only plain images keep their type, for the page's preview)"""
+    params = {"owner": user["id"], "key": key, **({"version": version} if version else {})}
+    return apps.safe_download(await apps.download(f"/apps/{checked(app_id)}/storage/file", **params), key)
+
+
+@router.put("/{app_id}/storage/file")
+async def storage_upload(app_id: str, key: str, request: Request, user: dict = Depends(current_user)):
+    """A file, sent as the body, as the key's newest version"""
+    if not key or len(key.encode()) > 1024:
+        raise HTTPException(400, "A file's key is 1 to 1024 bytes")
+    response = await apps.upload(f"/apps/{checked(app_id)}/storage/file", request.stream(), request.headers.get("content-type"),
+                                 owner=user["id"], key=key)
+    return response.json()
+
+
+@router.delete("/{app_id}/storage/file")
+async def storage_delete(app_id: str, key: str, version: str | None = None, user: dict = Depends(current_user)):
+    """Without a version the file is deleted, its history kept; with one, that version is gone for good"""
+    params = {"owner": user["id"], "key": key, **({"version": version} if version else {})}
+    return (await forward("DELETE", f"/apps/{checked(app_id)}/storage/file", params=params)).json()
+
+
+@router.post("/{app_id}/storage/restore")
+async def storage_restore(app_id: str, body: StorageRestore, user: dict = Depends(current_user)):
+    """A version back as the file's newest; the ones after it stay in its history"""
+    return (await forward("POST", f"/apps/{checked(app_id)}/storage/restore", params={"owner": user["id"]},
+                          json=body.model_dump())).json()
 
 
 @router.get("/{app_id}/settings")

@@ -31,6 +31,12 @@ own (backend/: PostgREST, behind a small gateway), at its port + APP_API_PORT_OF
 for the app's own users (kept in its database's `auth` schema). `PATCH /apps/{id}/api?owner=
 {"signups"}` says whether new users may sign up there; `GET /apps/{id}/users?owner=` lists them,
 `PATCH|DELETE /apps/{id}/users/{user}?owner=` disables (`{"disabled"}`) or removes one.
+`GET|POST|PATCH|DELETE /apps/{id}/storage?owner=` is its storage (storage.py: a bucket of its own on
+labb-storage, S3 with every file's history kept): what's in it, turning it on (it gets S3_ENDPOINT,
+S3_BUCKET and AWS_* for any S3 client), how much history it keeps, removing it with everything in
+it. `.../storage/files?prefix=` is one folder of it, `.../storage/history?key=` a file's versions,
+`GET|PUT|DELETE .../storage/file?key=&version=` one file (or version), and `POST .../storage/restore`
+brings a version back as the newest.
 `PUT /apps/{id}/labb?owner= {"env"}` is the server's: LABB_URL and LABB_API_KEY for an app that may use
 labb (null: none), kept like a secret; the app restarts with them.
 
@@ -101,12 +107,14 @@ import psycopg
 import uvicorn
 from docker.errors import APIError, ImageNotFound, NotFound
 from fastapi import Body, Depends, FastAPI, HTTPException, Request, Response
+from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import StreamingResponse
+from starlette.background import BackgroundTask
 from pydantic import BaseModel, Field
 
 import re
 
-from labb_spawner import appdata, artifacts, database, limits, pages, sources, system, versions
+from labb_spawner import appdata, artifacts, database, limits, pages, sources, storage, system, versions
 
 TOKEN_FILE = os.getenv("SPAWNER_TOKEN_FILE", "")
 TOKEN_OWNER = int(os.getenv("SPAWNER_TOKEN_OWNER", "1000"))
@@ -323,6 +331,7 @@ def describe(container) -> dict:
         "api_upstream": api_upstream(app_id, port),
         "memory_limit": limits.get("app_memory_mb"),
         "database": appdata.database_password(app_id) is not None,
+        "storage": appdata.storage_key(app_id) is not None,
     }
 
 
@@ -1583,6 +1592,311 @@ def restart_with_settings(app_id: str, container):
     return container
 
 
+# --- Storage ---------------------------------------------------------------------------------------
+
+class StorageSettings(BaseModel):
+    keep_versions: int | None = Field(default=None, ge=0, le=10_000)
+    keep_days: int | None = Field(default=None, ge=0, le=36_500)
+
+
+class StorageRestore(BaseModel):
+    key: str = Field(min_length=1, max_length=1024)
+    version: str = Field(min_length=1, max_length=100)
+
+
+def storage_state(app_id: str) -> dict:
+    held = appdata.storage_key(app_id)
+    if held is None:
+        return {"available": storage.available(), "enabled": False}
+    found = storage.state(held["bucket"])
+    return {"available": True, "enabled": True, "bucket": held["bucket"], "endpoint": storage.ENDPOINT,
+            "limit": found["max_bytes"], "bytes": found["bytes"], "current_bytes": found["current_bytes"], "files": found["files"],
+            "versions": found["versions"], "keep_versions": found["keep_versions"], "keep_days": found["keep_days"]}
+
+
+def with_storage(app_id: str, owner: str) -> str:
+    """The app's bucket; 409 if it has no storage"""
+    with_source(app_id, owner)
+    held = appdata.storage_key(app_id)
+    if held is None:
+        raise HTTPException(409, "This app has no storage: turn it on first")
+    return held["bucket"]
+
+
+def stored_file(bucket: str, key: str, version: str | None) -> StreamingResponse:
+    """A version of a file in the bucket, streamed on as labb-storage sends it"""
+    response = storage.errors(lambda: storage.download(bucket, key, version))
+    headers = {name: response.headers[name] for name in ("content-length", "etag", "last-modified", "x-amz-version-id")
+               if name in response.headers}
+    return StreamingResponse(response.iter_raw(), media_type=response.headers.get("content-type", "application/octet-stream"),
+                             headers=headers, background=BackgroundTask(response.close))
+
+
+@app.get("/apps/{app_id}/storage", dependencies=[Depends(authorized)])
+def get_storage(app_id: str, owner: str):
+    with_source(app_id, owner)
+    return storage.errors(lambda: storage_state(app_id))
+
+
+@app.post("/apps/{app_id}/storage", dependencies=[Depends(authorized)])
+def make_storage(app_id: str, owner: str):
+    """A bucket of its own, and the app started again with the key for it"""
+    container = with_source(app_id, owner)
+    if not storage.available():
+        raise HTTPException(409, "This server has no storage for apps (APPS_STORAGE_URL isn't set)")
+    with app_lock(app_id):
+        if appdata.storage_key(app_id) is not None:
+            raise HTTPException(409, "It has storage already")
+        if clashes := appdata.storage_clashes(app_id):
+            raise HTTPException(409, f"Its own variables {', '.join(clashes)} are what storage sets: remove them first")
+        held = storage.errors(lambda: storage.create(storage.bucket_of(app_id)))
+        appdata.set_storage_key(app_id, held)
+        container = restart_with_settings(app_id, container)
+    return {**storage.errors(lambda: storage_state(app_id)), "app": describe(container)}
+
+
+@app.patch("/apps/{app_id}/storage", dependencies=[Depends(authorized)])
+def change_storage(app_id: str, owner: str, body: StorageSettings):
+    """How much of its files' history it keeps; older versions past that go now"""
+    bucket = with_storage(app_id, owner)
+    storage.errors(lambda: storage.change(bucket, body.keep_versions, body.keep_days))
+    return storage.errors(lambda: storage_state(app_id))
+
+
+@app.delete("/apps/{app_id}/storage", dependencies=[Depends(authorized)])
+def remove_storage(app_id: str, owner: str):
+    """Its bucket and everything in it, history too, gone; the app starts again without the key"""
+    container = with_source(app_id, owner)
+    with app_lock(app_id):
+        held = appdata.storage_key(app_id)
+        if held is None:
+            raise HTTPException(409, "This app has no storage")
+        storage.errors(lambda: storage.drop(held["bucket"]))
+        appdata.set_storage_key(app_id, None)
+        return {"app": describe(restart_with_settings(app_id, container))}
+
+
+@app.get("/apps/{app_id}/storage/files", dependencies=[Depends(authorized)])
+def storage_files(app_id: str, owner: str, prefix: str = "", cursor: str = ""):
+    bucket = with_storage(app_id, owner)
+    return storage.errors(lambda: storage.files(bucket, prefix, cursor))
+
+
+@app.get("/apps/{app_id}/storage/history", dependencies=[Depends(authorized)])
+def storage_history(app_id: str, owner: str, key: str):
+    bucket = with_storage(app_id, owner)
+    return storage.errors(lambda: storage.history(bucket, key))
+
+
+@app.get("/apps/{app_id}/storage/file", dependencies=[Depends(authorized)])
+def storage_download(app_id: str, owner: str, key: str, version: str | None = None):
+    bucket = with_storage(app_id, owner)
+    return stored_file(bucket, key, version)
+
+
+@app.put("/apps/{app_id}/storage/file", dependencies=[Depends(authorized)])
+async def storage_upload(app_id: str, owner: str, key: str, request: Request):
+    """A file sent as the body, as the key's newest version (sent on to the storage as it comes)"""
+    bucket = await run_in_threadpool(with_storage, app_id, owner)
+    try:
+        return await storage.upload(bucket, key, request.headers.get("content-type"), request.stream())
+    except storage.StorageError as e:
+        raise HTTPException(e.status, e.message)
+
+
+@app.delete("/apps/{app_id}/storage/file", dependencies=[Depends(authorized)])
+def storage_delete(app_id: str, owner: str, key: str, version: str | None = None):
+    """Without a version the file is deleted, its history kept; with one, that version is gone for good"""
+    bucket = with_storage(app_id, owner)
+    return storage.errors(lambda: storage.delete(bucket, key, version))
+
+
+@app.post("/apps/{app_id}/storage/restore", dependencies=[Depends(authorized)])
+def storage_restore(app_id: str, owner: str, body: StorageRestore):
+    """A version back as the file's newest; the ones after it stay in its history"""
+    bucket = with_storage(app_id, owner)
+    return storage.errors(lambda: storage.restore(bucket, body.key, body.version))
+
+
+# --- Storage, for admins: every bucket -------------------------------------------------------------
+# labb's server sends these only for admins (server/storage_admin.py). A bucket is an app's
+# (`app-<id>`: its key is the app's, so a new one restarts the app), a scratch copy's (goes with the
+# copy), or one an admin made (any other name: its key is given once, when it's made or replaced).
+
+class NewBucket(BaseModel):
+    name: str = Field(min_length=3, max_length=63)
+    max_mb: int | None = Field(default=None, ge=1, le=10_000_000)
+    keep_versions: int | None = Field(default=None, ge=0, le=10_000)
+    keep_days: int | None = Field(default=None, ge=0, le=36_500)
+
+
+class BucketChange(BaseModel):
+    # 0: back to the server's size (app_storage_mb)
+    max_mb: int | None = Field(default=None, ge=0, le=10_000_000)
+    keep_versions: int | None = Field(default=None, ge=0, le=10_000)
+    keep_days: int | None = Field(default=None, ge=0, le=36_500)
+
+
+def bucket_app(name: str):
+    """The app whose bucket it is, if it's an app's and the app is there"""
+    if storage.kind_of(name) != "app":
+        return None
+    found = containers(id=name.removeprefix("app-"))
+    return found[0] if found else None
+
+
+def bucket_entry(found: dict, own_sizes: dict) -> dict:
+    name = found["name"]
+    entry = {**found, "kind": storage.kind_of(name), "own_size": name in own_sizes, "app": None}
+    if (container := bucket_app(name)) is not None:
+        labels = container.labels
+        entry["app"] = {"id": labels.get(f"{LABEL}.id", ""), "name": labels.get(f"{LABEL}.name", ""),
+                        "owner": labels.get(f"{LABEL}.owner", "")}
+    return entry
+
+
+def admin_bucket(name: str) -> str:
+    """The bucket's name if it's one that's there; 404 if not"""
+    if not storage.NAME.fullmatch(name) or not storage.errors(lambda: storage.exists(name)):
+        raise HTTPException(404, "No such bucket")
+    return name
+
+
+@app.get("/storage", dependencies=[Depends(authorized)])
+def all_storage():
+    """Every bucket: whose it is, how much it holds (its history too) and what it keeps"""
+    if not storage.available():
+        return {"available": False, "buckets": []}
+    found = storage.errors(storage.buckets)
+    own_sizes = storage.sizes()
+    entries = [bucket_entry(bucket, own_sizes) for bucket in found]
+    return {"available": True, "endpoint": storage.ENDPOINT, "default_bytes": storage.size_limit(), "buckets": entries,
+            "bytes": sum(bucket["bytes"] for bucket in entries)}
+
+
+@app.get("/storage/buckets/{name}", dependencies=[Depends(authorized)])
+def one_bucket(name: str):
+    admin_bucket(name)
+    return bucket_entry(storage.errors(lambda: storage.state(name)), storage.sizes())
+
+
+@app.post("/storage/buckets", dependencies=[Depends(authorized)])
+def make_bucket(body: NewBucket):
+    """A bucket of an admin's, and its key (given only now)"""
+    if not storage.available():
+        raise HTTPException(409, "This server has no storage for apps (APPS_STORAGE_URL isn't set)")
+    name = body.name
+    if not storage.NAME.fullmatch(name) or "--" in name:
+        raise HTTPException(400, "A bucket's name is 3 to 63 lowercase letters, digits and dashes, starting and ending with a letter or digit")
+    if storage.kind_of(name) != "shared":
+        raise HTTPException(400, "Names starting app- or scratch- are for apps' buckets")
+    if storage.errors(lambda: storage.exists(name)):
+        raise HTTPException(409, f"There's a bucket called {name} already")
+    if body.max_mb:
+        storage.set_size(name, body.max_mb * storage.MB)
+    try:
+        held = storage.errors(lambda: storage.create(
+            name, storage.KEEP_VERSIONS if body.keep_versions is None else body.keep_versions,
+            storage.KEEP_DAYS if body.keep_days is None else body.keep_days))
+    except HTTPException:
+        # Not made: its size goes too
+        storage.set_size(name, None)
+        raise
+    return {**bucket_entry(storage.errors(lambda: storage.state(name)), storage.sizes()), "key": held, "endpoint": storage.ENDPOINT}
+
+
+@app.patch("/storage/buckets/{name}", dependencies=[Depends(authorized)])
+def change_bucket(name: str, body: BucketChange):
+    """Its size (0: the server's) and how much history it keeps; what's past that goes now"""
+    admin_bucket(name)
+    if body.max_mb is not None:
+        if body.max_mb == 0 and storage.kind_of(name) == "shared":
+            raise HTTPException(400, "A bucket of its own needs a size")
+        storage.errors(lambda: storage.resize(name, body.max_mb * storage.MB or None))
+    if body.keep_versions is not None or body.keep_days is not None:
+        storage.errors(lambda: storage.change(name, body.keep_versions, body.keep_days))
+    return one_bucket(name)
+
+
+@app.post("/storage/buckets/{name}/keys", dependencies=[Depends(authorized)])
+def replace_bucket_key(name: str):
+    """A new key; the old one stops working. An app's goes to the app, which starts again with it;
+    one of an admin's bucket is given only now"""
+    admin_bucket(name)
+    kind = storage.kind_of(name)
+    if kind == "scratch":
+        raise HTTPException(409, "A scratch copy's bucket goes with the copy")
+    if kind == "app":
+        container = bucket_app(name)
+        if container is None:
+            raise HTTPException(409, "Its app is gone: remove the bucket instead")
+        app_id = container.labels.get(f"{LABEL}.id", "")
+        with app_lock(app_id):
+            held = storage.errors(lambda: storage.new_key(name))
+            appdata.set_storage_key(app_id, held)
+            restart_with_settings(app_id, container)
+        return {"bucket": name, "to_app": app_id}
+    return {"bucket": name, "key": storage.errors(lambda: storage.new_key(name)), "endpoint": storage.ENDPOINT}
+
+
+@app.delete("/storage/buckets/{name}", dependencies=[Depends(authorized)])
+def remove_bucket(name: str):
+    """The bucket, everything in it and its history, gone; an app's starts again without it"""
+    admin_bucket(name)
+    kind = storage.kind_of(name)
+    if kind == "scratch":
+        raise HTTPException(409, "A scratch copy's bucket goes with the copy")
+    container = bucket_app(name) if kind == "app" else None
+    if container is None:
+        storage.errors(lambda: storage.drop(name))
+        return {"bucket": name, "removed": True}
+    app_id = container.labels.get(f"{LABEL}.id", "")
+    with app_lock(app_id):
+        storage.errors(lambda: storage.drop(name))
+        appdata.set_storage_key(app_id, None)
+        restart_with_settings(app_id, container)
+    return {"bucket": name, "removed": True, "app": app_id}
+
+
+@app.get("/storage/buckets/{name}/files", dependencies=[Depends(authorized)])
+def bucket_files(name: str, prefix: str = "", cursor: str = ""):
+    admin_bucket(name)
+    return storage.errors(lambda: storage.files(name, prefix, cursor))
+
+
+@app.get("/storage/buckets/{name}/history", dependencies=[Depends(authorized)])
+def bucket_history(name: str, key: str):
+    admin_bucket(name)
+    return storage.errors(lambda: storage.history(name, key))
+
+
+@app.get("/storage/buckets/{name}/file", dependencies=[Depends(authorized)])
+def bucket_download(name: str, key: str, version: str | None = None):
+    admin_bucket(name)
+    return stored_file(name, key, version)
+
+
+@app.put("/storage/buckets/{name}/file", dependencies=[Depends(authorized)])
+async def bucket_upload(name: str, key: str, request: Request):
+    await run_in_threadpool(admin_bucket, name)
+    try:
+        return await storage.upload(name, key, request.headers.get("content-type"), request.stream())
+    except storage.StorageError as e:
+        raise HTTPException(e.status, e.message)
+
+
+@app.delete("/storage/buckets/{name}/file", dependencies=[Depends(authorized)])
+def bucket_delete_file(name: str, key: str, version: str | None = None):
+    admin_bucket(name)
+    return storage.errors(lambda: storage.delete(name, key, version))
+
+
+@app.post("/storage/buckets/{name}/restore", dependencies=[Depends(authorized)])
+def bucket_restore(name: str, body: StorageRestore):
+    admin_bucket(name)
+    return storage.errors(lambda: storage.restore(name, body.key, body.version))
+
+
 @app.get("/apps/{app_id}/settings", dependencies=[Depends(authorized)])
 def get_settings(app_id: str, owner: str):
     find(app_id, owner)
@@ -1598,20 +1912,32 @@ def put_settings(app_id: str, owner: str, body: Settings):
     return {"app": describe(container), **settings_of(app_id)}
 
 
-# The starters' helpers for calling labb from an app's server
-HELPERS = {"python": ("python", "labb.py"), "node": ("node", "labb.js")}
+# The starters' helpers: for calling labb from an app's server, and for its storage
+HELPERS = {"labb": {"python": ("python", "labb.py"), "node": ("node", "labb.js")},
+           "storage": {"python": ("python", "storage.py"), "node": ("node", "storage.js")}}
+
+
+def add_helper(app_id: str, owner: str, which: str, language: str) -> dict:
+    """A helper, from the starters, into the app's backend/ (or its top folder, for an app from
+    before backend/), replacing one it has"""
+    with_source(app_id, owner)
+    if language not in HELPERS[which]:
+        raise HTTPException(400, f"There's a helper for {' and '.join(HELPERS[which])}")
+    starter, name = HELPERS[which][language]
+    target = f"backend/{name}" if (sources.source(app_id) / "backend").is_dir() else name
+    return sources.write(app_id, target, (sources.STARTERS / starter / "backend" / name).read_text())
 
 
 @app.post("/apps/{app_id}/labb-helper", dependencies=[Depends(authorized)])
 def add_labb_helper(app_id: str, owner: str, language: str):
-    """labb.py or labb.js, from the starters, into the app's backend/ (or its top folder, for an app
-    from before backend/), replacing one it has"""
-    with_source(app_id, owner)
-    if language not in HELPERS:
-        raise HTTPException(400, f"There's a helper for {' and '.join(HELPERS)}")
-    starter, name = HELPERS[language]
-    target = f"backend/{name}" if (sources.source(app_id) / "backend").is_dir() else name
-    return sources.write(app_id, target, (sources.STARTERS / starter / "backend" / name).read_text())
+    """labb.py or labb.js"""
+    return add_helper(app_id, owner, "labb", language)
+
+
+@app.post("/apps/{app_id}/storage-helper", dependencies=[Depends(authorized)])
+def add_storage_helper(app_id: str, owner: str, language: str):
+    """storage.py or storage.js"""
+    return add_helper(app_id, owner, "storage", language)
 
 
 @app.put("/apps/{app_id}/labb", dependencies=[Depends(authorized)])
@@ -1743,6 +2069,8 @@ def remove_app(app_id: str, owner: str):
     pages.forget(app_id)
     if appdata.database_password(app_id) is not None:
         database_errors(lambda: database.drop(app_id))
+    if (held := appdata.storage_key(app_id)) is not None:
+        storage.errors(lambda: storage.drop(held["bucket"]))
     _stopped_by.pop(app_id, None)
     _traffic.pop(app_id, None)
     remove_images(app_id)
@@ -1816,6 +2144,12 @@ def remove_scratch(scratch_id: str) -> bool:
             database.drop(scratch_id)
         except (database.DatabaseError, psycopg.Error) as e:
             print(f"labb-spawner: the scratch copy {scratch_id}'s database wasn't dropped: {e}", file=sys.stderr)
+            return False
+    if record.get("storage"):
+        try:
+            storage.drop(record["storage"])
+        except storage.StorageError as e:
+            print(f"labb-spawner: the scratch copy {scratch_id}'s storage wasn't removed: {e.message}", file=sys.stderr)
             return False
     shutil.rmtree(scratch_folder(scratch_id), ignore_errors=True)
     return True
@@ -1895,7 +2229,7 @@ def make_scratch(app_id: str, owner: str, front) -> dict:
         scratch_id = uuid.uuid4().hex[:12]
     variables = appdata.settings(app_id)
     record = {"id": scratch_id, "app": app_id, "owner": owner, "build": build, "created": time.time(), "database": False,
-              "api": False, "upstream": "", "api_upstream": "",
+              "api": False, "storage": None, "upstream": "", "api_upstream": "",
               # What it runs without: the app's secrets, and labb's key if it has one
               "left_out": [v["name"] for v in variables if v["secret"]] + (["LABB_URL", "LABB_API_KEY"] if appdata.uses_labb(app_id) else [])}
     _save_scratch(record)
@@ -1932,6 +2266,11 @@ def make_scratch(app_id: str, owner: str, front) -> dict:
                 held.append(api)
                 wait_for_api(api)
                 record["api_upstream"] = _scratch_upstream(api)
+        if appdata.storage_key(app_id) is not None:
+            # An empty bucket of its own
+            record["storage"] = f"scratch-{scratch_id}"
+            _save_scratch(record)
+            env.update(storage.environment(storage.create(record["storage"])))
         if has_server(front) and server_image(app_id, build):
             held.append(client().containers.run(
                 image_of(app_id, build), name=f"labb-app-{scratch_id}-server", detach=True,
@@ -1957,6 +2296,9 @@ def make_scratch(app_id: str, owner: str, front) -> dict:
     except (database.DatabaseError, psycopg.Error) as e:
         remove_scratch(scratch_id)
         raise HTTPException(502, f"The scratch copy's database couldn't be made: {e}")
+    except storage.StorageError as e:
+        remove_scratch(scratch_id)
+        raise HTTPException(502, f"The scratch copy's storage couldn't be made: {e.message}")
     except APIError as e:
         remove_scratch(scratch_id)
         raise HTTPException(502, f"Docker couldn't start the scratch copy: {e.explanation or e}")

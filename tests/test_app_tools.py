@@ -31,7 +31,7 @@ def spawner(monkeypatch):
         if request.url.params.get("owner") != ME or parts[1] != APP:
             return httpx.Response(404, json={"detail": "No such app"})
         app = {"id": APP, "name": "Board", "build": state["build"], "status": state["status"], "detail": "",
-               "legacy": False, "upstream": "http://labb-app-x:8080", "server": state.get("server", True)}
+               "legacy": False, "upstream": "http://labb-app-x:8080", "server": state.get("server", True), "storage": state.get("storage", False)}
         if len(parts) == 2:
             return httpx.Response(200, json=app)
         if parts[2] == "files":
@@ -84,6 +84,25 @@ def spawner(monkeypatch):
                                                                      {"name": "name", "type": "text", "nullable": True, "default": None}]}]})
         if parts[2] == "users":
             return httpx.Response(200, json={"users": [], "total": 3, "offset": 0})
+        if parts[2] == "storage":
+            if not state.get("storage"):
+                return httpx.Response(200, json={"available": True, "enabled": False})
+            if parts[3:] == ["files"]:
+                return httpx.Response(200, json={"prefix": "", "folders": ["uploads/"], "next": None, "files": [
+                    {"key": "logo.png", "size": 2048, "modified": "2026-12-17T10:00:00.000Z", "content_type": "image/png", "versions": 3}]})
+            if parts[3:] == ["history"]:
+                return httpx.Response(200, json={"key": "logo.png", "versions": [
+                    {"version": "v3", "modified": "2026-12-17T10:00:00.000Z", "size": 0, "deleted": True, "latest": True},
+                    {"version": "v2", "modified": "2026-12-16T10:00:00.000Z", "size": 2048, "deleted": False, "latest": False}]})
+            if parts[3:] == ["restore"]:
+                state["storage_restored"] = json.loads(request.content)
+                return httpx.Response(200, json={"key": "logo.png", "version": "v4"})
+            return httpx.Response(200, json={"available": True, "enabled": True, "bucket": f"app-{APP}", "files": 1, "bytes": 6144,
+                                             "limit": 1073741824, "versions": 3, "keep_versions": 20, "keep_days": 30})
+        if parts[2] == "storage-helper":
+            name = {"python": "storage.py", "node": "storage.js"}[request.url.params["language"]]
+            files[f"backend/{name}"] = "def put(key, data): ..."
+            return httpx.Response(200, json={"path": f"backend/{name}", "size": 24})
         if parts[2] == "versions":
             state["asked_versions"] = state.get("asked_versions", 0) + 1
             if len(parts) == 3:
@@ -380,6 +399,22 @@ def test_the_apps_database_for_the_agent(spawner):
     assert use(app_toolset.db_query, sql="select name, count(*) n from items group by 1") == "name | n\nmilk | 2\nNULL | 1"
     # Always read-only, whatever it asks
     assert spawner["state"]["queried"]["write"] is False
+
+
+def test_the_apps_storage_for_the_agent(spawner):
+    assert "the app has no storage" in use(app_toolset.storage_files)
+    assert "no storage for files" in use(app_toolset.list_app_files)
+    spawner["state"]["storage"] = True
+    listed = use(app_toolset.storage_files)
+    assert listed.startswith(f"Storage app-{APP}: 1 files, 6,144 of 1,073,741,824 bytes with their history (3 versions; "
+                             "it keeps 20 older versions of each, for 30 days).")
+    assert "uploads/  (folder)" in listed and "logo.png  2,048 bytes, 2026-12-17T10:00:00.000Z, image/png, 3 versions" in listed
+    history = use(app_toolset.storage_file_history, key="logo.png")
+    assert history.splitlines() == ["v3  2026-12-17T10:00:00.000Z  deleted  (newest)", "v2  2026-12-16T10:00:00.000Z  2,048 bytes"]
+    assert use(app_toolset.restore_storage_file, key="logo.png", version="v2").startswith("logo.png is as it was in v2 again")
+    assert spawner["state"]["storage_restored"] == {"key": "logo.png", "version": "v2"}
+    assert "It has storage" in use(app_toolset.list_app_files)
+    assert use(app_toolset.add_storage_helper, language="node").startswith("Wrote backend/storage.js")
 
 
 PAGE_ERROR = "`vite build` failed (paths are in frontend/):\n[builtin:vite-transform] Expected `}` but found `EOF`\n src/App.jsx:3:5"

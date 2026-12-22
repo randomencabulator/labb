@@ -18,10 +18,11 @@ from typing import NamedTuple
 
 from labb import connections, engine
 from labb.tools import (app_tester, apps, artifacts, browser, delegate, documents, edits, files, github, gmail, goal, google_calendar, history, loop, memory,
-                            notes, notion, outlook_calendar, outlook_mail, pcs, questions, shell, skill_writing, skills, task, todo, tool_search, web)
+                            notes, notion, outlook_calendar, outlook_mail, pcs, questions, shell, skill_writing, skills, storage_admin, task, todo,
+                            tool_search, web)
 
 TOOLSETS = [web, browser, documents, google_calendar, gmail, outlook_calendar, outlook_mail, github, notion, memory, skills, skill_writing,
-            delegate, files, edits, shell, task, todo, goal, notes, questions, history, loop, pcs, apps, app_tester, artifacts, tool_search]
+            delegate, files, edits, shell, task, todo, goal, notes, questions, history, loop, pcs, apps, app_tester, artifacts, storage_admin, tool_search]
 
 # Every tool, for running the tool calls
 tools = [tool for toolset in TOOLSETS for tool in toolset.TOOLS]
@@ -146,6 +147,11 @@ def offered_for(config: dict | None) -> frozenset[str] | None:
     # Never an agent's, even one whose toolsets name it
     if configurable.get("agent") and allowed is not None and "app_tester" in allowed:
         allowed = allowed - {"app_tester"}
+    # The server's storage, for admins where the server manages it (each call checks again); never an agent's
+    if configurable.get("admin") and storage_admin.enabled() and not configurable.get("agent") and not configurable.get("app"):
+        allowed = (allowed if allowed is not None else everything) | {"storage_admin"}
+    elif allowed is not None and "storage_admin" in allowed:
+        allowed = allowed - {"storage_admin"}
     # Notes are a project's, or the person's on the server: a run with neither has none
     if not notes.usable(config):
         allowed = (allowed if allowed is not None else everything) - {"notes"}

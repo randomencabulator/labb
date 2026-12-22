@@ -58,6 +58,8 @@ from labb.server import limits
 from labb.server import limits_routes
 from labb.server import mcp
 from labb.server import mcp_routes
+from labb.server import labb_mcp, oauth_routes, storage_admin_routes, storage_mcp
+from labb.server import storage_tools  # noqa: F401  (sets the storage_admin toolset's backend)
 from labb.server import pc_team, pcs, pcs_routes
 from labb.server import memories_routes
 from labb.server import inbox, inbox_routes, watch
@@ -205,6 +207,10 @@ app.include_router(studio_routes.router)
 app.include_router(providers_routes.router)
 app.include_router(connections_routes.router)
 app.include_router(mcp_routes.router)
+app.include_router(storage_admin_routes.router)
+app.include_router(storage_mcp.router)
+app.include_router(oauth_routes.router)
+app.include_router(labb_mcp.router)
 app.include_router(limits_routes.router)
 app.include_router(engines_routes.router)
 app.include_router(browser_routes.router)
@@ -915,7 +921,7 @@ def inspection_config(thread_id: str, user: dict, options: ContextOptions) -> di
     check_inspectable(thread_id, user)
     agent_id = chats.agent_of(thread_id)
     chosen = agents.visible(agent_id, user["id"]) if agent_id else None
-    configurable = {"user_id": user["id"], "thread_id": thread_id} | agent_and_model(chosen, options.model, user)
+    configurable = {"user_id": user["id"], "thread_id": thread_id, "admin": user["role"] == "admin"} | agent_and_model(chosen, options.model, user)
     try:
         run_engine = engines.for_run(user["id"], thread_id, options.engine_id, bool((configurable.get("agent") or {}).get("engine")))
     except engines.EngineError as e:
@@ -1059,8 +1065,8 @@ async def chat(request: ChatRequest, http: Request, user: dict = Depends(current
     trying = request.draft is not None or request.engine_draft is not None or request.trial
     if request.thread_id and trying != request.thread_id.startswith(TRY_PREFIX):
         raise HTTPException(400, "Trying out an agent has a chat of its own")
-    # user_id: the reply goes into the usage stats as theirs
-    configurable = {"user_id": user["id"]}
+    # user_id: the reply goes into the usage stats as theirs; admin: the server's storage tools (tools/storage_admin.py)
+    configurable = {"user_id": user["id"], "admin": user["role"] == "admin"}
     if the_app:
         configurable["app"] = the_app
         # The app tester asks the person before it changes the app's data: only someone signed in to the

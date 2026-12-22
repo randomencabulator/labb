@@ -124,6 +124,8 @@ class Backend:
             lines.append(f"Its data in /data: {found['data']['size']:,} of {found['data']['limit']:,} bytes.")
             lines.append("It has a database (DATABASE_URL in its environment): see db_schema." if app.get("database")
                          else "It has no database (the user can turn one on, on its page).")
+            lines.append("It has storage (S3_BUCKET and the rest in its environment), every file's history kept: see storage_files."
+                         if app.get("storage") else "It has no storage for files (the user can turn it on, on its page: Storage).")
             from labb.server import app_keys
             key = app_keys.current(app_id, user_id)
             if key and key["scopes"]:
@@ -244,6 +246,48 @@ class Backend:
         app_id, user_id = _who(config)
         written = call("POST", f"/apps/{app_id}/labb-helper", user_id, params={"language": language}).json()
         return f"Wrote {written['path']} ({written['size']:,} bytes): import it in the app's server code. Build to see it run."
+
+    def storage_helper(self, config, language: str) -> str:
+        app_id, user_id = _who(config)
+        written = call("POST", f"/apps/{app_id}/storage-helper", user_id, params={"language": language}).json()
+        return f"Wrote {written['path']} ({written['size']:,} bytes): import it in the app's server code. Build to see it run."
+
+    def _bucket(self, app_id: str, user_id: str) -> dict:
+        found = call("GET", f"/apps/{app_id}/storage", user_id).json()
+        if not found.get("enabled"):
+            raise ValueError("the app has no storage. The user turns it on, on its page (Storage tab); then it gets S3_BUCKET "
+                             "and the rest" if found.get("available") else "this server has no storage for apps")
+        return found
+
+    def storage_files(self, config, prefix: str) -> str:
+        app_id, user_id = _who(config)
+        found = self._bucket(app_id, user_id)
+        lines = [f"Storage {found['bucket']}: {found['files']:,} files, {found['bytes']:,} of {found['limit']:,} bytes with their "
+                 f"history ({found['versions']:,} versions; it keeps {found['keep_versions']} older versions of each, "
+                 + (f"for {found['keep_days']} days)." if found["keep_days"] else "however old).")]
+        listed = call("GET", f"/apps/{app_id}/storage/files", user_id, params={"prefix": prefix}).json()
+        lines += [f"{folder}  (folder)" for folder in listed["folders"]]
+        lines += [f"{f['key']}  {f['size']:,} bytes, {f['modified']}, {f['content_type'] or 'no type'}"
+                  + (f", {f['versions']} versions" if f["versions"] > 1 else "") for f in listed["files"]]
+        if not listed["folders"] and not listed["files"]:
+            lines.append(f"Nothing under {prefix!r}." if prefix else "It's empty.")
+        if listed["next"]:
+            lines.append("… more not shown: look in a folder.")
+        return app_toolset.cut("\n".join(lines))
+
+    def storage_history(self, config, key: str) -> str:
+        app_id, user_id = _who(config)
+        self._bucket(app_id, user_id)
+        found = call("GET", f"/apps/{app_id}/storage/history", user_id, params={"key": key}).json()["versions"]
+        lines = [f"{v['version']}  {v['modified']}  " + ("deleted" if v["deleted"] else f"{v['size']:,} bytes")
+                 + ("  (newest)" if v["latest"] else "") for v in found]
+        return "\n".join(lines)
+
+    def storage_restore(self, config, key: str, version: str) -> str:
+        app_id, user_id = _who(config)
+        self._bucket(app_id, user_id)
+        made = call("POST", f"/apps/{app_id}/storage/restore", user_id, json={"key": key, "version": version.strip()}).json()
+        return f"{key} is as it was in {version.strip()} again, as its newest version ({made['version']}); the ones after it stay in its history."
 
     def history(self, config) -> str:
         app_id, user_id = _who(config)

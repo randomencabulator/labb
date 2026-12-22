@@ -29,6 +29,10 @@ services:
     build: ./spawner
     image: labb-spawner:dev
     pull_policy: build
+  apps-storage:
+    build: ./storage
+    image: labb-storage:dev
+    pull_policy: build
   sites:
     build: ./sites/front
     image: labb-sites-front:dev
